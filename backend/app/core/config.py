@@ -1,0 +1,27 @@
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# config.py -> core -> app -> backend -> project root
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+class Settings(BaseSettings):
+    """Application settings, with local development defaults.
+
+    Values are overridden by environment variables, then by the .env file
+    in the project root. Unknown keys in the environment or .env are ignored.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    database_url: str = "postgresql+psycopg://scholix:scholix_local_dev@127.0.0.1:5432/scholix"
+    redis_url: str = "redis://127.0.0.1:6379/0"
+    qdrant_url: str = "http://127.0.0.1:6333"
+
+
+settings = Settings()

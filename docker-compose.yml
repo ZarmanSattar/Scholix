@@ -1,0 +1,55 @@
+# Local development services for the Scholix project.
+# All ports are bound to 127.0.0.1 only (not reachable from the network).
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: scholix-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-scholix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scholix_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-scholix}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-scholix} -d ${POSTGRES_DB:-scholix}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  redis:
+    image: redis:7
+    container_name: scholix-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    container_name: scholix-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    mem_limit: 1g
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
