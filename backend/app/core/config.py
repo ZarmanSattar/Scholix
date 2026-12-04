@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # config.py -> core -> app -> backend -> project root
@@ -22,6 +23,10 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://scholix:scholix_local_dev@127.0.0.1:5432/scholix"
     redis_url: str = "redis://127.0.0.1:6379/0"
     qdrant_url: str = "http://127.0.0.1:6333"
+
+    clerk_publishable_key: str = ""
+    clerk_secret_key: SecretStr = SecretStr("")
+    clerk_issuer: str = ""
 
 
 settings = Settings()
