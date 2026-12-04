@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import PreferencesForm, { type Profile } from "@/components/preferences-form";
 import ProjectsPanel from "@/components/projects-panel";
+import PrivacyPanel from "@/components/privacy-panel";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
@@ -150,7 +151,7 @@ export default function Home() {
 
         <section>
           <h2 className="mb-4 text-xl font-medium">Privacy</h2>
-          <p>Data export and account deletion are not available yet.</p>
+          <PrivacyPanel key={userId} apiBase={API} />
         </section>
       </div>
     </div>
