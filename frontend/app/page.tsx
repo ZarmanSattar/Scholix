@@ -2,33 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
+import PreferencesForm, { type Profile } from "@/components/preferences-form";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
-
-type Profile = {
-  academic_role: string | null;
-  institution: string | null;
-  research_interests: string[];
-  citation_style: string | null;
-  enabled_sources: string[];
-};
 
 type State =
   | { status: "loading" }
   | { status: "ready"; userId: string; profile: Profile }
   | { status: "error"; message: string };
-
-const NOT_SET = "Not set";
-
-function text(value: string | null | undefined): string {
-  return value && value.trim() !== "" ? value : NOT_SET;
-}
-
-function list(values: unknown): string {
-  return Array.isArray(values) && values.length > 0
-    ? values.join(", ")
-    : NOT_SET;
-}
 
 export default function Home() {
   const { isLoaded, isSignedIn, userId, getToken } = useAuth();
@@ -147,24 +128,15 @@ export default function Home() {
         <p className="border border-black p-3">{state.message}</p>
       )}
 
-      {/* The userId guard keeps a stale response from rendering for a new user. */}
+      {/* The userId guard keeps a stale response from rendering for a new
+          user, and the key remounts the form so no field keeps the previous
+          user's value. */}
       {state.status === "ready" && state.userId === userId && (
-        <dl className="grid grid-cols-[12rem_1fr] gap-y-2 border-t border-black pt-4">
-          <dt className="font-medium">Academic role</dt>
-          <dd>{text(state.profile.academic_role)}</dd>
-
-          <dt className="font-medium">Institution</dt>
-          <dd>{text(state.profile.institution)}</dd>
-
-          <dt className="font-medium">Research interests</dt>
-          <dd>{list(state.profile.research_interests)}</dd>
-
-          <dt className="font-medium">Citation style</dt>
-          <dd>{text(state.profile.citation_style)}</dd>
-
-          <dt className="font-medium">Enabled sources</dt>
-          <dd>{list(state.profile.enabled_sources)}</dd>
-        </dl>
+        <PreferencesForm
+          key={userId}
+          apiBase={API}
+          profile={state.profile}
+        />
       )}
     </div>
   );
