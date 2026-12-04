@@ -233,8 +233,6 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
       )}
 
       {error !== null && <p className="border border-black p-3">{error}</p>}
-
-      <p>Account deletion is not available yet.</p>
     </div>
   );
 }

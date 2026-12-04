@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.deletion import router as deletion_router
 from app.api.exports import router as exports_router
 from app.api.me import router as me_router
 from app.api.projects import router as projects_router
@@ -17,6 +18,7 @@ app.add_middleware(
 app.include_router(me_router)
 app.include_router(projects_router)
 app.include_router(exports_router)
+app.include_router(deletion_router)
 
 
 @app.get("/api/v1/health")

@@ -52,3 +52,23 @@ class Project(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class DeletionRequest(Base):
+    """Progress of a permanent account deletion.
+
+    Keyed by the Clerk user id and deliberately *not* a foreign key to
+    `users`, so the record survives the deletion of the user row and can
+    still report progress on the remaining steps.
+    """
+
+    __tablename__ = "deletion_requests"
+
+    clerk_user_id: Mapped[str] = mapped_column(String, primary_key=True)
+    steps: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

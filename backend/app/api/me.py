@@ -1,14 +1,14 @@
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_clerk_user_id
-from app.db.models import User
+from app.db.models import DeletionRequest, User
 from app.db.session import get_db
 
 router = APIRouter(prefix="/api/v1", tags=["profile"])
@@ -115,7 +115,21 @@ def _ensure_user(db: Session, clerk_user_id: str) -> None:
 
     Idempotent: concurrent requests for the same Clerk user leave exactly
     one row, and neither raises.
+
+    Refuses outright while a deletion is in progress, so a request arriving
+    mid-deletion cannot recreate the row that is being removed.
     """
+    pending = db.execute(
+        select(DeletionRequest.clerk_user_id).where(
+            DeletionRequest.clerk_user_id == clerk_user_id
+        )
+    ).scalar_one_or_none()
+    if pending is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account deletion in progress",
+        )
+
     db.execute(
         insert(User)
         .values(clerk_user_id=clerk_user_id)
