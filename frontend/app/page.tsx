@@ -3,20 +3,29 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import PreferencesForm, { type Profile } from "@/components/preferences-form";
+import ProjectsPanel from "@/components/projects-panel";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
-type State =
-  | { status: "loading" }
-  | { status: "ready"; userId: string; profile: Profile }
-  | { status: "error"; message: string };
+type Result =
+  | { kind: "ready"; profile: Profile }
+  | { kind: "error"; message: string };
+
+// The result carries the user it belongs to, so a profile is never shown to
+// anyone but the user it was loaded for.
+type Entry = { userId: string; result: Result };
 
 export default function Home() {
   const { isLoaded, isSignedIn, userId, getToken } = useAuth();
-  const [state, setState] = useState<State>({ status: "loading" });
+  const [entry, setEntry] = useState<Entry | null>(null);
 
   const load = useCallback(
     async (currentUserId: string, signal: AbortSignal) => {
+      const settle = (result: Result) => {
+        if (signal.aborted) return;
+        setEntry({ userId: currentUserId, result });
+      };
+
       let token: string | null = null;
       try {
         token = await getToken();
@@ -28,8 +37,8 @@ export default function Home() {
       if (signal.aborted) return;
 
       if (!token) {
-        setState({
-          status: "error",
+        settle({
+          kind: "error",
           message: "Your sign-in was not accepted. Please sign in again.",
         });
         return;
@@ -44,8 +53,8 @@ export default function Home() {
         });
       } catch (error) {
         if (signal.aborted || (error as Error)?.name === "AbortError") return;
-        setState({
-          status: "error",
+        settle({
+          kind: "error",
           message: `Could not reach the server at ${API}. Is the backend running?`,
         });
         return;
@@ -63,18 +72,16 @@ export default function Home() {
         } else {
           message = `Something went wrong loading your profile (HTTP ${response.status}).`;
         }
-        setState({ status: "error", message });
+        settle({ kind: "error", message });
         return;
       }
 
       try {
         const profile = (await response.json()) as Profile;
-        if (signal.aborted) return;
-        setState({ status: "ready", userId: currentUserId, profile });
+        settle({ kind: "ready", profile });
       } catch {
-        if (signal.aborted) return;
-        setState({
-          status: "error",
+        settle({
+          kind: "error",
           message: "The server sent a response we could not read.",
         });
       }
@@ -83,20 +90,9 @@ export default function Home() {
   );
 
   useEffect(() => {
-    if (!isLoaded) {
-      setState({ status: "loading" });
-      return;
-    }
-
-    if (!isSignedIn || !userId) {
-      // Drop any profile belonging to a previous session.
-      setState({ status: "loading" });
-      return;
-    }
+    if (!isLoaded || !isSignedIn || !userId) return;
 
     const controller = new AbortController();
-    // Clear the previous user's data before the new request starts.
-    setState({ status: "loading" });
     void load(userId, controller.signal);
 
     return () => controller.abort();
@@ -110,7 +106,7 @@ export default function Home() {
     );
   }
 
-  if (!isSignedIn) {
+  if (!isSignedIn || !userId) {
     return (
       <div className="p-6">
         <p>Sign in to continue.</p>
@@ -118,26 +114,45 @@ export default function Home() {
     );
   }
 
+  // Anything belonging to a previous user reads as "still loading", so no
+  // stale profile can appear after the signed-in user changes.
+  const result = entry !== null && entry.userId === userId ? entry.result : null;
+
   return (
     <div className="p-6">
-      <h1 className="mb-4 text-xl font-medium">Your profile</h1>
+      <h1 className="mb-6 text-2xl font-medium">Dashboard</h1>
 
-      {state.status === "loading" && <p>Loading your profile…</p>}
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
+        {/* Projects load independently, so a profile failure cannot hide
+            this section. */}
+        <section>
+          <h2 className="mb-4 text-xl font-medium">Projects</h2>
+          <ProjectsPanel key={userId} apiBase={API} userId={userId} />
+        </section>
 
-      {state.status === "error" && (
-        <p className="border border-black p-3">{state.message}</p>
-      )}
+        <section>
+          <h2 className="mb-4 text-xl font-medium">Preferences</h2>
 
-      {/* The userId guard keeps a stale response from rendering for a new
-          user, and the key remounts the form so no field keeps the previous
-          user's value. */}
-      {state.status === "ready" && state.userId === userId && (
-        <PreferencesForm
-          key={userId}
-          apiBase={API}
-          profile={state.profile}
-        />
-      )}
+          {result === null && <p>Loading your profile…</p>}
+
+          {result?.kind === "error" && (
+            <p className="border border-black p-3">{result.message}</p>
+          )}
+
+          {result?.kind === "ready" && (
+            <PreferencesForm
+              key={userId}
+              apiBase={API}
+              profile={result.profile}
+            />
+          )}
+        </section>
+
+        <section>
+          <h2 className="mb-4 text-xl font-medium">Privacy</h2>
+          <p>Data export and account deletion are not available yet.</p>
+        </section>
+      </div>
     </div>
   );
 }
