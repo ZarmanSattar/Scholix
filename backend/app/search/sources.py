@@ -2,13 +2,20 @@
 
 A reply that cannot be understood raises ValueError. A single unusable
 record is skipped instead, so one bad entry never loses a whole source.
+
+Filters are translated only where a source genuinely supports them. What
+was actually sent is reported back, so the reader can see which narrowing
+happened at the source and which Scholix had to do itself.
 """
 import json
 import re
 import xml.etree.ElementTree as ElementTree
+from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from app.core.config import settings
+from app.search import taxonomy
+from app.search.filters import SearchFilters
 from app.search.models import Record
 from app.search.text import (
     as_https,
@@ -40,38 +47,217 @@ ARXIV_STOPWORDS = frozenset(
 )
 ARXIV_MAX_WORDS = 12
 
+ARXIV_EARLIEST = "199101010000"
+ARXIV_LATEST = "210012312359"
+
 ATOM = "{http://www.w3.org/2005/Atom}"
 ARXIV_NS = "{http://arxiv.org/schemas/atom}"
 
 _ARXIV_SPLIT = re.compile(r"[^0-9a-z]+")
+
+# Only these types have a Semantic Scholar equivalent; a chosen type
+# without one means the whole parameter has to be left off.
+SEMANTIC_TYPE_NAMES = {
+    "journal_article": "JournalArticle",
+    "conference_paper": "Conference",
+    "review": "Review",
+    "book": "Book",
+}
+
+SEMANTIC_FIELD_NAMES = {
+    "computer_science": ("Computer Science",),
+    "mathematics": ("Mathematics",),
+    "physics": ("Physics",),
+    "engineering": ("Engineering",),
+    "medicine": ("Medicine",),
+    "biology": ("Biology",),
+    "chemistry": ("Chemistry",),
+    "social_sciences": ("Sociology", "Political Science", "Education"),
+    "economics": ("Economics",),
+    "psychology": ("Psychology",),
+}
+
+OPENALEX_FIELD_IDS = {
+    "computer_science": "17",
+    "mathematics": "26",
+    "physics": "31",
+    "engineering": "22",
+    "medicine": "27",
+    "biology": "13|11",
+    "chemistry": "16",
+    "social_sciences": "33",
+    "economics": "20",
+    "psychology": "32",
+}
+
+OPENALEX_TYPE_TOKENS = {
+    "journal_article": ("article",),
+    "conference_paper": ("conference-paper", "article"),
+    "preprint": ("preprint",),
+    "review": ("review",),
+    "book": ("book", "book-chapter"),
+}
+
+# Crossref repeats the filter name to mean "or", so one chosen type can
+# contribute several type: clauses.
+CROSSREF_TYPE_TOKENS = {
+    "journal_article": ("journal-article",),
+    "conference_paper": ("proceedings-article",),
+    "preprint": ("posted-content",),
+    "book": (
+        "book",
+        "book-chapter",
+        "monograph",
+        "edited-book",
+        "reference-book",
+    ),
+}
+
+# Crossref has nothing that stands for these, so choosing either means the
+# type filter has to be left off entirely and applied locally instead.
+CROSSREF_UNTRANSLATABLE = frozenset({"review", "other"})
+
+
+@dataclass(frozen=True)
+class BuiltRequest:
+    """One request, plus what it says about the filters it carries."""
+
+    url: str
+    headers: dict
+    # Identifies the filter values actually sent, for the reply cache.
+    signature: str
+    # Filter names this source applied itself.
+    filtered: tuple[str, ...]
 
 
 def _base_headers() -> dict:
     return {"User-Agent": USER_AGENT}
 
 
+def _signature(parts: dict) -> str:
+    """A stable description of the filter values that were sent."""
+    if not parts:
+        return ""
+    return "&".join(f"{name}={parts[name]}" for name in sorted(parts))
+
+
 # ----------------------------------------------------------------- requests
 
 
-def _semantic_request(query: str, limit: int):
+def _semantic_request(
+    query: str, limit: int, filters: SearchFilters
+) -> BuiltRequest:
     params = {
         "query": query.replace("-", " "),
         "limit": str(limit),
         "fields": SEMANTIC_FIELDS,
     }
+    sent: dict[str, str] = {}
+    applied: list[str] = []
+
+    if filters.year_from is not None or filters.year_to is not None:
+        if filters.year_from is not None and filters.year_to is not None:
+            span = f"{filters.year_from}-{filters.year_to}"
+        elif filters.year_from is not None:
+            span = f"{filters.year_from}-"
+        else:
+            span = f"-{filters.year_to}"
+        params["year"] = span
+        sent["year"] = span
+        applied.append("year")
+
+    if filters.min_citations is not None:
+        params["minCitationCount"] = str(filters.min_citations)
+        sent["citations"] = str(filters.min_citations)
+        applied.append("citations")
+
+    if filters.field is not None:
+        names = ",".join(SEMANTIC_FIELD_NAMES[filters.field])
+        params["fieldsOfStudy"] = names
+        sent["field"] = names
+        applied.append("field")
+
+    if filters.types is not None and all(
+        kind in SEMANTIC_TYPE_NAMES for kind in filters.types
+    ):
+        names = ",".join(SEMANTIC_TYPE_NAMES[kind] for kind in filters.types)
+        params["publicationTypes"] = names
+        sent["type"] = names
+        applied.append("type")
+
     headers = _base_headers()
     key = settings.semantic_scholar_api_key.get_secret_value()
     if key:
         headers["x-api-key"] = key
-    return f"{SEMANTIC_URL}?{urlencode(params)}", headers
+
+    url = f"{SEMANTIC_URL}?{urlencode(params)}"
+    if filters.has_pdf is True:
+        # This one is a bare flag, with no value of its own.
+        url = f"{url}&openAccessPdf"
+        sent["pdf"] = "1"
+        applied.append("pdf")
+
+    return BuiltRequest(url, headers, _signature(sent), tuple(applied))
 
 
-def _openalex_request(query: str, limit: int):
+def _openalex_request(
+    query: str, limit: int, filters: SearchFilters
+) -> BuiltRequest:
     params = {"search": query, "per_page": str(limit)}
+    clauses: list[str] = []
+    applied: list[str] = []
+
+    if filters.year_from is not None:
+        clauses.append(f"from_publication_date:{filters.year_from}-01-01")
+    if filters.year_to is not None:
+        clauses.append(f"to_publication_date:{filters.year_to}-12-31")
+    if filters.year_from is not None or filters.year_to is not None:
+        applied.append("year")
+
+    if filters.types is not None and "other" not in filters.types:
+        tokens: list[str] = []
+        for kind in filters.types:
+            for token in OPENALEX_TYPE_TOKENS.get(kind, ()):
+                if token not in tokens:
+                    tokens.append(token)
+        if tokens:
+            clauses.append(f"type:{'|'.join(tokens)}")
+            applied.append("type")
+
+    if filters.min_citations is not None:
+        clauses.append(f"cited_by_count:>{filters.min_citations - 1}")
+        applied.append("citations")
+
+    if filters.open_access is True:
+        clauses.append("open_access.is_oa:true")
+        applied.append("open_access")
+
+    if filters.field is not None:
+        clauses.append(
+            f"primary_topic.field.id:{OPENALEX_FIELD_IDS[filters.field]}"
+        )
+        applied.append("field")
+
+    if filters.language is not None:
+        clauses.append(f"language:{filters.language}")
+        applied.append("language")
+
+    sent: dict[str, str] = {}
+    if clauses:
+        joined = ",".join(clauses)
+        params["filter"] = joined
+        sent["filter"] = joined
+
     key = settings.openalex_api_key.get_secret_value()
     if key:
         params["api_key"] = key
-    return f"{OPENALEX_URL}?{urlencode(params)}", _base_headers()
+
+    return BuiltRequest(
+        f"{OPENALEX_URL}?{urlencode(params)}",
+        _base_headers(),
+        _signature(sent),
+        tuple(applied),
+    )
 
 
 def arxiv_words(query: str) -> list[str]:
@@ -81,24 +267,89 @@ def arxiv_words(query: str) -> list[str]:
     return kept[:ARXIV_MAX_WORDS]
 
 
-def _arxiv_request(query: str, limit: int):
+def _arxiv_request(
+    query: str, limit: int, filters: SearchFilters
+) -> BuiltRequest | None:
     words = arxiv_words(query)
     if not words:
         # Nothing worth asking for: the caller sends no request at all.
         return None
+
+    search_query = " AND ".join(f"all:{word}" for word in words)
+    sent: dict[str, str] = {}
+    applied: list[str] = []
+
+    if filters.year_from is not None or filters.year_to is not None:
+        start = (
+            f"{filters.year_from}01010000"
+            if filters.year_from is not None
+            else ARXIV_EARLIEST
+        )
+        end = (
+            f"{filters.year_to}12312359"
+            if filters.year_to is not None
+            else ARXIV_LATEST
+        )
+        span = f"[{start} TO {end}]"
+        search_query = f"{search_query} AND submittedDate:{span}"
+        sent["submittedDate"] = span
+        applied.append("year")
+
     params = {
-        "search_query": " AND ".join(f"all:{word}" for word in words),
+        "search_query": search_query,
         "start": "0",
         "max_results": str(limit),
         "sortBy": "relevance",
         "sortOrder": "descending",
     }
-    return f"{ARXIV_URL}?{urlencode(params)}", _base_headers()
+    return BuiltRequest(
+        f"{ARXIV_URL}?{urlencode(params)}",
+        _base_headers(),
+        _signature(sent),
+        tuple(applied),
+    )
 
 
-def _crossref_request(query: str, limit: int):
+def _crossref_request(
+    query: str, limit: int, filters: SearchFilters
+) -> BuiltRequest:
     params = {"query.bibliographic": query, "rows": str(limit)}
-    return f"{CROSSREF_URL}?{urlencode(params)}", _base_headers()
+    clauses: list[str] = []
+    applied: list[str] = []
+
+    if filters.year_from is not None:
+        clauses.append(f"from-pub-date:{filters.year_from}")
+    if filters.year_to is not None:
+        clauses.append(f"until-pub-date:{filters.year_to}")
+    if filters.year_from is not None or filters.year_to is not None:
+        applied.append("year")
+
+    if filters.types is not None and not (
+        set(filters.types) & CROSSREF_UNTRANSLATABLE
+    ):
+        tokens: list[str] = []
+        for kind in filters.types:
+            for token in CROSSREF_TYPE_TOKENS.get(kind, ()):
+                if token not in tokens:
+                    tokens.append(token)
+        if tokens:
+            clauses.extend(f"type:{token}" for token in tokens)
+            applied.append("type")
+
+    sent: dict[str, str] = {}
+    if clauses:
+        joined = ",".join(clauses)
+        params["filter"] = joined
+        # The signature carries the whole clause list, so the reply cache
+        # already distinguishes a different type choice.
+        sent["filter"] = joined
+
+    return BuiltRequest(
+        f"{CROSSREF_URL}?{urlencode(params)}",
+        _base_headers(),
+        _signature(sent),
+        tuple(applied),
+    )
 
 
 _REQUESTS = {
@@ -109,12 +360,14 @@ _REQUESTS = {
 }
 
 
-def build_request(source: str, query: str, limit: int):
-    """Return (url, headers), or None when nothing should be sent."""
+def build_request(
+    source: str, query: str, limit: int, filters: SearchFilters | None = None
+) -> BuiltRequest | None:
+    """Return the request to send, or None when nothing should be sent."""
     builder = _REQUESTS.get(source)
     if builder is None:
         return None
-    return builder(query, limit)
+    return builder(query, limit, filters or SearchFilters())
 
 
 # ------------------------------------------------------------------ replies
@@ -205,6 +458,10 @@ def _parse_semantic(body: bytes) -> list[Record]:
                 open_access=open_access,
                 pdf_url=pdf_url,
                 url=clean_url(item.get("url")),
+                kinds=taxonomy.semantic_kinds(item.get("publicationTypes")),
+                field_tags=taxonomy.semantic_field_tags(
+                    item.get("fieldsOfStudy")
+                ),
             )
         )
     return records
@@ -265,18 +522,14 @@ def _parse_openalex(body: bytes) -> list[Record]:
         primary = item.get("primary_location")
         primary = primary if isinstance(primary, dict) else {}
         venue_source = primary.get("source")
-        venue = (
-            clean_text(venue_source.get("display_name"))
-            if isinstance(venue_source, dict)
-            else None
-        )
+        venue_source = venue_source if isinstance(venue_source, dict) else {}
+        venue = clean_text(venue_source.get("display_name"))
 
         topic = item.get("primary_topic")
-        fields = []
+        field_name = None
         if isinstance(topic, dict) and isinstance(topic.get("field"), dict):
-            name = clean_text(topic["field"].get("display_name"))
-            if name:
-                fields.append(name)
+            field_name = clean_text(topic["field"].get("display_name"))
+        fields = [field_name] if field_name else []
 
         access = item.get("open_access")
         open_access = None
@@ -310,6 +563,10 @@ def _parse_openalex(body: bytes) -> list[Record]:
                 open_access=open_access,
                 pdf_url=pdf_url,
                 url=url,
+                kinds=taxonomy.openalex_kinds(
+                    item.get("type"), venue_source.get("type")
+                ),
+                field_tags=taxonomy.openalex_field_tags(field_name),
             )
         )
     return records
@@ -361,11 +618,8 @@ def _parse_arxiv(body: bytes) -> list[Record]:
                 url = as_https(href)
 
         category = entry.find(f"{ARXIV_NS}primary_category")
-        fields = []
-        if category is not None:
-            term = clean_text(category.get("term"))
-            if term:
-                fields.append(term)
+        term = clean_text(category.get("term")) if category is not None else None
+        fields = [term] if term else []
 
         doi, _ = split_identifiers(entry.findtext(f"{ARXIV_NS}doi"))
         venue = clean_text(entry.findtext(f"{ARXIV_NS}journal_ref")) or "arXiv"
@@ -390,6 +644,8 @@ def _parse_arxiv(body: bytes) -> list[Record]:
                 open_access=True,
                 pdf_url=pdf_url,
                 url=url,
+                kinds=taxonomy.arxiv_kinds(),
+                field_tags=taxonomy.arxiv_field_tags(term),
             )
         )
     return records
@@ -471,6 +727,8 @@ def _parse_crossref(body: bytes) -> list[Record]:
                 open_access=None,
                 pdf_url=None,
                 url=url,
+                kinds=taxonomy.crossref_kinds(item.get("type")),
+                field_tags=taxonomy.crossref_field_tags(),
             )
         )
     return records

@@ -168,6 +168,17 @@ def _merge_cluster(members: list[Record], used_ids: set[str]) -> PaperResult:
             if value not in fields:
                 fields.append(value)
 
+    # Everything any source said about the kind and field, in source order.
+    kinds: list[str] = []
+    field_tags: list[str] = []
+    for record in members:
+        for value in record.kinds:
+            if value not in kinds:
+                kinds.append(value)
+        for value in record.field_tags:
+            if value not in field_tags:
+                field_tags.append(value)
+
     return PaperResult(
         id=unique,
         title=_first(members, "title") or members[0].title,
@@ -185,6 +196,8 @@ def _merge_cluster(members: list[Record], used_ids: set[str]) -> PaperResult:
         open_access=open_access,
         pdf_url=_first(members, "pdf_url"),
         url=_first(members, "url"),
+        kinds=kinds,
+        field_tags=field_tags,
         sources=[
             SourceRef(
                 source=record.source,

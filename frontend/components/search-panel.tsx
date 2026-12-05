@@ -4,7 +4,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@clerk/nextjs";
 import { SOURCES } from "@/components/preferences-form";
+import FilterPresets from "@/components/filter-presets";
+import SearchFilters, {
+  type FilterDraft,
+  type Filters,
+  checkDraft,
+  countFilters,
+  draftFromFilters,
+  emptyDraft,
+} from "@/components/search-filters";
 import {
+  HiddenSummary,
   RANKING_NOTE,
   ResultList,
   SourceStatusList,
@@ -17,6 +27,9 @@ const MAX_QUERY = 300;
 /** One whole search, from asking for a token to reading the reply. */
 const SEARCH_LIMIT_MS = 30_000;
 
+/** How long to wait after the last filter change before searching again. */
+const AUTO_DELAY_MS = 1000;
+
 const TOO_LONG = "The search took too long. Please try again.";
 
 const KNOWN_SOURCES = SOURCES.map((entry) => entry.value as string);
@@ -28,7 +41,7 @@ type Account =
 
 type Phase =
   | { kind: "idle" }
-  | { kind: "confirm"; query: string; sources: string[] }
+  | { kind: "confirm"; query: string; sources: string[]; filters: Filters }
   | { kind: "searching" }
   | { kind: "done" };
 
@@ -70,8 +83,13 @@ export default function SearchPanel({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [lastQuery, setLastQuery] = useState<string | null>(null);
 
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [draft, setDraft] = useState<FilterDraft>(() => emptyDraft([]));
+
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<number | null>(null);
+  // The agreement box, so it can be brought into view and focused.
+  const confirmRef = useRef<HTMLDivElement | null>(null);
   // Counts searches, so a reply or a time limit belonging to an older one
   // can be recognised and ignored.
   const runRef = useRef(0);
@@ -79,16 +97,34 @@ export default function SearchPanel({
   // the life of this page.
   const remembered = useRef<string[] | null>(null);
 
+  // The query the reader last submitted on purpose. Filter changes search
+  // again with this, never with half-typed text.
+  const submittedRef = useRef<string | null>(null);
+  // What was last actually sent, so an unchanged filter set sends nothing.
+  const sentFiltersRef = useRef<string | null>(null);
+  const autoTimerRef = useRef<number | null>(null);
+  const firstDraftRef = useRef(true);
+  const knownEnabledRef = useRef<string[] | null>(null);
+
+  // Latest values for the debounced auto search, which must not re-arm
+  // itself every time one of them changes.
+  const draftRef = useRef(draft);
+  const enabledRef = useRef<string[]>([]);
+  const beginRef = useRef<(text: string, filters: Filters) => void>(() => {});
+
   useEffect(() => {
     const aborts = abortRef;
     const timers = timerRef;
+    const autos = autoTimerRef;
     const runs = runRef;
     return () => {
-      // Leaving the page must stay silent: drop the requests, the timer and
-      // any callback still holding the current run number.
+      // Leaving the page must stay silent: drop the requests, both timers
+      // and any callback still holding the current run number.
       aborts.current?.abort();
       if (timers.current !== null) window.clearTimeout(timers.current);
       timers.current = null;
+      if (autos.current !== null) window.clearTimeout(autos.current);
+      autos.current = null;
       runs.current += 1;
     };
   }, []);
@@ -192,6 +228,23 @@ export default function SearchPanel({
     [apiBase],
   );
 
+  /** Keep the source tick boxes in step with Preferences. */
+  const syncSources = useCallback((list: string[]) => {
+    const previous = knownEnabledRef.current;
+    knownEnabledRef.current = list;
+    if (previous === null) {
+      setDraft(emptyDraft(list));
+      return;
+    }
+    const added = list.filter((name) => !previous.includes(name));
+    if (added.length > 0) {
+      setDraft((current) => ({
+        ...current,
+        sources: [...current.sources, ...added],
+      }));
+    }
+  }, []);
+
   // First load of the saved source choices.
   useEffect(() => {
     const controller = new AbortController();
@@ -208,16 +261,24 @@ export default function SearchPanel({
       const outcome = await loadAccount(bearer, signal);
       if (outcome === null || signal.aborted) return;
       setAccount(outcome);
+      if (outcome.kind === "ready") syncSources(outcome.enabled);
     }
 
     void start();
     return () => controller.abort();
-  }, [token, loadAccount]);
+  }, [token, loadAccount, syncSources]);
 
   function stopTimer() {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
+    }
+  }
+
+  function stopAutoTimer() {
+    if (autoTimerRef.current !== null) {
+      window.clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
     }
   }
 
@@ -254,8 +315,14 @@ export default function SearchPanel({
     bearer: string,
     signal: AbortSignal,
     run: number,
+    filters: Filters,
   ) {
     const gone = () => runRef.current !== run || signal.aborted;
+
+    const body: { query: string; filters?: Filters } = { query: text };
+    if (countFilters(filters) > 0) body.filters = filters;
+    // Remember what was sent, so an unchanged filter set sends nothing.
+    sentFiltersRef.current = JSON.stringify(body.filters ?? {});
 
     let response: Response;
     try {
@@ -266,7 +333,7 @@ export default function SearchPanel({
           Authorization: `Bearer ${bearer}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ query: text }),
+        body: JSON.stringify(body),
         signal,
       });
     } catch (caught) {
@@ -289,8 +356,8 @@ export default function SearchPanel({
       if (response.status === 400) {
         let detail: string | null = null;
         try {
-          const body = (await response.json()) as { detail?: unknown };
-          if (typeof body.detail === "string") detail = body.detail;
+          const problem = (await response.json()) as { detail?: unknown };
+          if (typeof problem.detail === "string") detail = problem.detail;
         } catch {
           detail = null;
         }
@@ -311,9 +378,9 @@ export default function SearchPanel({
     }
 
     try {
-      const body = (await response.json()) as SearchReply;
+      const loaded = (await response.json()) as SearchReply;
       if (gone()) return;
-      setReply(body);
+      setReply(loaded);
       setLastQuery(text);
       setPhase({ kind: "done" });
     } catch {
@@ -324,7 +391,7 @@ export default function SearchPanel({
   }
 
   /** Refresh the source choices, ask for agreement if needed, then search. */
-  async function begin(text: string) {
+  async function begin(text: string, filters: Filters) {
     const { signal, run } = startRun();
     const gone = () => runRef.current !== run || signal.aborted;
 
@@ -352,6 +419,8 @@ export default function SearchPanel({
         return;
       }
 
+      syncSources(outcome.enabled);
+
       if (outcome.enabled.length === 0) {
         // Nothing is switched on, so nothing is sent.
         setPhase({ kind: "idle" });
@@ -362,11 +431,16 @@ export default function SearchPanel({
       const unseen = outcome.enabled.filter((name) => !agreed.includes(name));
       if (unseen.length > 0) {
         // Ask first: nothing reaches the search endpoint yet.
-        setPhase({ kind: "confirm", query: text, sources: outcome.enabled });
+        setPhase({
+          kind: "confirm",
+          query: text,
+          sources: outcome.enabled,
+          filters,
+        });
         return;
       }
 
-      await send(text, bearer, signal, run);
+      await send(text, bearer, signal, run, filters);
     } finally {
       // The limit covers the work above only. Reading the agreement box is
       // the reader's own time, and a newer search owns its own timer.
@@ -374,15 +448,73 @@ export default function SearchPanel({
     }
   }
 
+  // Keep the debounced auto search looking at current values.
+  useEffect(() => {
+    draftRef.current = draft;
+    enabledRef.current = account?.kind === "ready" ? account.enabled : [];
+    beginRef.current = (text: string, filters: Filters) => {
+      void begin(text, filters);
+    };
+  });
+
+  const draftKey = JSON.stringify(draft);
+
+  // After the last filter change, search again with the submitted query.
+  useEffect(() => {
+    if (firstDraftRef.current) {
+      firstDraftRef.current = false;
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      autoTimerRef.current = null;
+
+      const text = submittedRef.current;
+      // Before anything has been submitted, filter changes send nothing.
+      if (text === null) return;
+
+      const checked = checkDraft(draftRef.current, enabledRef.current);
+      if (checked.filters === null) return;
+
+      const next = JSON.stringify(
+        countFilters(checked.filters) > 0 ? checked.filters : {},
+      );
+      // Nothing to gain from repeating an identical request.
+      if (next === sentFiltersRef.current) return;
+
+      beginRef.current(text, checked.filters);
+    }, AUTO_DELAY_MS);
+
+    autoTimerRef.current = timer;
+    return () => window.clearTimeout(timer);
+  }, [draftKey]);
+
+  const awaitingAgreement = phase.kind === "confirm";
+
+  // The box decides whether anything is sent, so make sure it is seen and
+  // that the keyboard lands on it rather than back in the filter panel.
+  useEffect(() => {
+    if (!awaitingAgreement) return;
+    const node = confirmRef.current;
+    if (node === null) return;
+    if (typeof node.scrollIntoView === "function") {
+      node.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    node.focus();
+  }, [awaitingAgreement]);
+
   function agree() {
     if (phase.kind !== "confirm") return;
     const merged = Array.from(new Set([...readAgreed(), ...phase.sources]));
     writeAgreed(merged);
-    void begin(phase.query);
+    void begin(phase.query, phase.filters);
   }
 
   function cancel() {
     stopTimer();
+    // Forget the submission that was waiting, and fall back to whatever the
+    // results on screen belong to.
+    submittedRef.current = lastQuery;
     setPhase({ kind: "idle" });
   }
 
@@ -390,6 +522,9 @@ export default function SearchPanel({
   const trimmed = query.trim();
   const enabled = account?.kind === "ready" ? account.enabled : [];
   const noSources = account?.kind === "ready" && enabled.length === 0;
+  const checked = checkDraft(draft, enabled);
+  const filterCount =
+    checked.filters === null ? null : countFilters(checked.filters);
   const failed = reply
     ? reply.sources.filter((entry) => entry.status !== "ok")
     : [];
@@ -401,6 +536,9 @@ export default function SearchPanel({
   function emptyText(): string {
     if (!answered) {
       return "No source could answer, so there is nothing to show.";
+    }
+    if (reply !== null && reply.hidden.total > 0) {
+      return "Every paper that came back was hidden by your filters.";
     }
     if (failed.length > 0) {
       return "No papers matched in the sources that answered.";
@@ -430,7 +568,11 @@ export default function SearchPanel({
         onSubmit={(event) => {
           event.preventDefault();
           if (trimmed === "" || busy) return;
-          void begin(trimmed);
+          // Pressing Search cancels any filter change still waiting.
+          stopAutoTimer();
+          if (checked.filters === null) return;
+          submittedRef.current = trimmed;
+          void begin(trimmed, checked.filters);
         }}
       >
         <label className="flex flex-col gap-1">
@@ -444,13 +586,23 @@ export default function SearchPanel({
           />
         </label>
 
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <button
             type="submit"
-            disabled={trimmed === "" || busy}
+            disabled={trimmed === "" || busy || checked.filters === null}
             className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
           >
             {busy ? "Searching…" : "Search"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setFiltersOpen((open) => !open)}
+            aria-expanded={filtersOpen}
+            className="border border-black bg-white px-4 py-1"
+          >
+            {filtersOpen ? "Hide filters" : "Filters"}
+            {filterCount !== null && filterCount > 0 && ` (${filterCount} on)`}
+            {checked.filters === null && " (check values)"}
           </button>
         </div>
 
@@ -463,24 +615,20 @@ export default function SearchPanel({
         )}
       </form>
 
-      {account?.kind === "error" && (
-        <p className="border border-black p-3">{account.message}</p>
-      )}
-
-      {noSources && (
-        <p className="border border-black p-3">
-          No sources are switched on, so nothing can be searched. Turn at least
-          one on in{" "}
-          <Link href="/" className="underline">
-            Dashboard preferences
-          </Link>
-          .
-        </p>
-      )}
-
+      {/* What pressing Search did, right where the button is: the agreement
+          box, the searching message and any error. Putting these above the
+          filter panel means the answer is never off screen. */}
       {phase.kind === "confirm" && (
-        <div className="flex flex-col gap-3 border border-black p-3">
-          <h2 className="font-medium">Before your first search</h2>
+        <div
+          ref={confirmRef}
+          tabIndex={-1}
+          role="group"
+          aria-labelledby="scholix-agreement-heading"
+          className="flex flex-col gap-3 border border-black p-3"
+        >
+          <h2 id="scholix-agreement-heading" className="font-medium">
+            Before your first search
+          </h2>
           <p>
             Your search text will leave this computer and be sent to{" "}
             {listNames(phase.sources)}. Those services receive the words you
@@ -511,6 +659,39 @@ export default function SearchPanel({
         <p className="border border-black p-3">{searchError}</p>
       )}
 
+      {filtersOpen && (
+        <div className="flex flex-col gap-4">
+          <SearchFilters
+            draft={draft}
+            enabled={enabled}
+            problems={checked.problems}
+            onChange={setDraft}
+            onClear={() => setDraft(emptyDraft(enabled))}
+          />
+          <FilterPresets
+            apiBase={apiBase}
+            enabled={enabled}
+            current={checked.filters}
+            onApply={(filters) => setDraft(draftFromFilters(filters, enabled))}
+          />
+        </div>
+      )}
+
+      {account?.kind === "error" && (
+        <p className="border border-black p-3">{account.message}</p>
+      )}
+
+      {noSources && (
+        <p className="border border-black p-3">
+          No sources are switched on, so nothing can be searched. Turn at least
+          one on in{" "}
+          <Link href="/" className="underline">
+            Dashboard preferences
+          </Link>
+          .
+        </p>
+      )}
+
       {reply !== null && phase.kind !== "searching" && (
         <div className="flex flex-col gap-4">
           {/* Names the search these results came from, so results left over
@@ -535,7 +716,10 @@ export default function SearchPanel({
                   type="button"
                   onClick={() => {
                     if (lastQuery === null || busy) return;
-                    void begin(lastQuery);
+                    if (checked.filters === null) return;
+                    stopAutoTimer();
+                    submittedRef.current = lastQuery;
+                    void begin(lastQuery, checked.filters);
                   }}
                   disabled={lastQuery === null || busy}
                   className="border border-black bg-white px-4 py-1 disabled:text-black"
@@ -545,6 +729,8 @@ export default function SearchPanel({
               </div>
             </div>
           )}
+
+          <HiddenSummary hidden={reply.hidden} />
 
           <div>
             <p>

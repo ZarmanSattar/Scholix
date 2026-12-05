@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory() as folder:
               data.get("schema_version") == 1 and bool(data.get("exported_at")))
         check("JSON has only the agreed sections", set(data) == {
             "schema_version", "exported_at", "profile", "projects",
-            "papers", "analyses", "reports"})
+            "filter_presets", "papers", "analyses", "reports"})
         profile = data["profile"]
         check("profile is correct", profile["institution"] == "Alpha University"
               and profile["citation_style"] == "APA"

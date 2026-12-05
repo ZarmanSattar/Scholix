@@ -1,7 +1,15 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -71,4 +79,39 @@ class DeletionRequest(Base):
     )
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class FilterPreset(Base):
+    """A named set of search filters belonging to one user.
+
+    Holds filter values only: no search text is ever stored here. The
+    unique index is on the lowercased name, so one user cannot keep two
+    presets whose names differ only in case.
+    """
+
+    __tablename__ = "filter_presets"
+    __table_args__ = (
+        CheckConstraint(r"name ~ '\S'", name="ck_filter_presets_name_not_blank"),
+        Index(
+            "uq_filter_presets_user_lower_name",
+            "user_id",
+            text("lower(name)"),
+            unique=True,
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(60), nullable=False)
+    filters: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
     )

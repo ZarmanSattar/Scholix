@@ -1,8 +1,8 @@
 """Running one search across the enabled sources.
 
 Nothing here keeps a search history: the cache is short-lived, keyed by
-user, and cleared when an account is deleted. No query, address or key is
-ever logged.
+user, and cleared when an account is deleted. No query, filter, address or
+key is ever logged.
 """
 import math
 import threading
@@ -13,19 +13,24 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 
 from app.search import http, sources
+from app.search.filters import SearchFilters
 from app.search.merge import merge_records
 from app.search.models import (
     SOURCE_ORDER,
+    HiddenReport,
     Record,
     SearchResponse,
     SourceReport,
 )
+from app.search.screening import screen
 
 # Read at call time, so they can be adjusted without reloading the module.
 DEADLINE_SECONDS = 9.0
 CACHE_TTL_SECONDS = 600
 CACHE_MAX_ENTRIES = 200
 RESULTS_PER_SOURCE = 20
+# Filters hide papers after the reply arrives, so ask for more to begin with.
+RESULTS_PER_SOURCE_FILTERED = 50
 RETRY_DELAY_SECONDS = 0.5
 COOLDOWN_BASE_SECONDS = 5.0
 COOLDOWN_MAX_SECONDS = 300.0
@@ -51,7 +56,10 @@ MESSAGES = {
 
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="scholix-search")
 
-_cache: "OrderedDict[tuple[str, str, str], tuple[float, list[Record], int]]"
+# Keyed by user, source, query, result limit and the filter values that
+# were actually sent, so changing a filter this source cannot apply still
+# reuses the reply.
+_cache: "OrderedDict[tuple[str, str, str, int, str], tuple[float, list[Record], int]]"
 _cache = OrderedDict()
 _cache_lock = threading.Lock()
 
@@ -71,6 +79,7 @@ class _Outcome:
     cached: bool = False
     retry_after: int | None = None
     message: str | None = None
+    filtered: tuple[str, ...] = ()
 
 
 # -------------------------------------------------------------------- state
@@ -92,12 +101,16 @@ def clear_user(user_key: str) -> None:
             del _cache[key]
 
 
-def _cache_key(user_key: str, source: str, query: str) -> tuple[str, str, str]:
-    return (user_key, source, query.casefold())
+def _cache_key(
+    user_key: str, source: str, query: str, limit: int, signature: str
+) -> tuple[str, str, str, int, str]:
+    return (user_key, source, query.casefold(), limit, signature)
 
 
-def _cache_get(user_key: str, source: str, query: str):
-    key = _cache_key(user_key, source, query)
+def _cache_get(
+    user_key: str, source: str, query: str, limit: int, signature: str
+):
+    key = _cache_key(user_key, source, query, limit, signature)
     with _cache_lock:
         entry = _cache.get(key)
         if entry is None:
@@ -111,9 +124,15 @@ def _cache_get(user_key: str, source: str, query: str):
 
 
 def _cache_put(
-    user_key: str, source: str, query: str, records: list[Record], count: int
+    user_key: str,
+    source: str,
+    query: str,
+    limit: int,
+    signature: str,
+    records: list[Record],
+    count: int,
 ) -> None:
-    key = _cache_key(user_key, source, query)
+    key = _cache_key(user_key, source, query, limit, signature)
     with _cache_lock:
         _cache[key] = (clock(), list(records), count)
         _cache.move_to_end(key)
@@ -209,11 +228,25 @@ def _retry_after_seconds(response) -> float | None:
 # ------------------------------------------------------------------ one source
 
 
-def _run_source(user_key: str, query: str, source: str, deadline: float) -> _Outcome:
-    cached = _cache_get(user_key, source, query)
+def _run_source(
+    user_key: str,
+    query: str,
+    source: str,
+    deadline: float,
+    limit: int,
+    filters: SearchFilters,
+) -> _Outcome:
+    built = sources.build_request(source, query, limit, filters)
+    if built is None:
+        # Nothing searchable for this source, so no request is sent.
+        return _Outcome("ok")
+
+    applied = built.filtered
+
+    cached = _cache_get(user_key, source, query, limit, built.signature)
     if cached is not None:
         records, count = cached
-        return _Outcome("ok", records, count, cached=True)
+        return _Outcome("ok", records, count, cached=True, filtered=applied)
 
     resting = _cooldown_remaining(source)
     if resting > 0:
@@ -221,29 +254,30 @@ def _run_source(user_key: str, query: str, source: str, deadline: float) -> _Out
             "rate_limited",
             retry_after=math.ceil(resting),
             message=MESSAGES["rate_limited"],
+            filtered=applied,
         )
-
-    built = sources.build_request(source, query, RESULTS_PER_SOURCE)
-    if built is None:
-        # Nothing searchable for this source, so no request is sent.
-        return _Outcome("ok")
-    url, headers = built
 
     attempt = 0
     while True:
         if not _claim_slot(source, deadline):
-            return _Outcome("rate_limited", message=MESSAGES["busy"])
+            return _Outcome(
+                "rate_limited", message=MESSAGES["busy"], filtered=applied
+            )
 
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return _Outcome("timeout", message=MESSAGES["timeout"])
+                return _Outcome(
+                    "timeout", message=MESSAGES["timeout"], filtered=applied
+                )
             try:
                 response = http.fetch(
-                    url, headers, min(remaining, DEADLINE_SECONDS)
+                    built.url, built.headers, min(remaining, DEADLINE_SECONDS)
                 )
             except TimeoutError:
-                return _Outcome("timeout", message=MESSAGES["timeout"])
+                return _Outcome(
+                    "timeout", message=MESSAGES["timeout"], filtered=applied
+                )
             except OSError:
                 response = None
         finally:
@@ -253,7 +287,9 @@ def _run_source(user_key: str, query: str, source: str, deadline: float) -> _Out
             if attempt == 0 and _can_retry(deadline):
                 attempt = 1
                 continue
-            return _Outcome("error", message=MESSAGES["error"])
+            return _Outcome(
+                "error", message=MESSAGES["error"], filtered=applied
+            )
 
         retry_after = _retry_after_seconds(response)
 
@@ -265,39 +301,65 @@ def _run_source(user_key: str, query: str, source: str, deadline: float) -> _Out
                 "rate_limited",
                 retry_after=math.ceil(pause),
                 message=MESSAGES["rate_limited"],
+                filtered=applied,
             )
 
         if response.status >= 500:
             if attempt == 0 and _can_retry(deadline):
                 attempt = 1
                 continue
-            return _Outcome("error", message=MESSAGES["error"])
+            return _Outcome(
+                "error", message=MESSAGES["error"], filtered=applied
+            )
 
         if response.status != 200:
-            return _Outcome("error", message=MESSAGES["error"])
+            return _Outcome(
+                "error", message=MESSAGES["error"], filtered=applied
+            )
 
         try:
             records = sources.parse_reply(source, response.body)
         except Exception:
             # Never pass the reason on: it can quote the reply or the URL.
-            return _Outcome("error", message=MESSAGES["error"])
+            return _Outcome(
+                "error", message=MESSAGES["error"], filtered=applied
+            )
 
         _note_success(source)
-        _cache_put(user_key, source, query, records, len(records))
-        return _Outcome("ok", records, len(records))
+        _cache_put(
+            user_key,
+            source,
+            query,
+            limit,
+            built.signature,
+            records,
+            len(records),
+        )
+        return _Outcome("ok", records, len(records), filtered=applied)
 
 
 # ------------------------------------------------------------------ one search
 
 
-def run_search(user_key: str, query: str, enabled) -> SearchResponse:
+def run_search(
+    user_key: str,
+    query: str,
+    enabled,
+    filters: SearchFilters | None = None,
+) -> SearchResponse:
     """Search every enabled source at once and merge what comes back."""
+    narrowing = filters or SearchFilters()
+    active = narrowing.active
+    limit = RESULTS_PER_SOURCE_FILTERED if active else RESULTS_PER_SOURCE
+
     deadline = time.monotonic() + DEADLINE_SECONDS
     wanted = set(enabled or ())
     order = [name for name in SOURCE_ORDER if name in wanted]
 
     futures = {
-        name: _pool.submit(_run_source, user_key, query, name, deadline)
+        name: _pool.submit(
+            _run_source, user_key, query, name, deadline, limit, narrowing
+        )
         for name in order
     }
 
@@ -325,13 +387,19 @@ def run_search(user_key: str, query: str, enabled) -> SearchResponse:
                 cached=outcome.cached,
                 retry_after_seconds=outcome.retry_after,
                 message=outcome.message,
+                filtered_at_source=list(outcome.filtered),
             )
         )
+
+    merged = merge_records(records_by_source)
+    kept, hidden = screen(merged, narrowing)
 
     return SearchResponse(
         query=query,
         ranking="interim",
         partial=any(report.status != "ok" for report in reports),
         sources=reports,
-        results=merge_records(records_by_source),
+        results=kept,
+        filters_active=active,
+        hidden=hidden if active else HiddenReport(total=0, reasons=[]),
     )

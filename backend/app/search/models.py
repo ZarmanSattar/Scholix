@@ -38,6 +38,9 @@ class Record:
     open_access: bool | None = None
     pdf_url: str | None = None
     url: str | None = None
+    # Scholix's own vocabulary, empty when the source did not say.
+    kinds: list[str] = field(default_factory=list)
+    field_tags: list[str] = field(default_factory=list)
 
     @property
     def title_key(self) -> str | None:
@@ -75,6 +78,8 @@ class PaperResult(BaseModel):
     open_access: bool | None
     pdf_url: str | None
     url: str | None
+    kinds: list[str] = []
+    field_tags: list[str] = []
     sources: list[SourceRef]
 
 
@@ -85,6 +90,21 @@ class SourceReport(BaseModel):
     cached: bool
     retry_after_seconds: int | None
     message: str | None
+    # Which filters this source applied itself, before replying.
+    filtered_at_source: list[str] = []
+
+
+class HiddenReason(BaseModel):
+    """How many papers one filter hid, and why."""
+
+    filter: str
+    unknown: int
+    not_matching: int
+
+
+class HiddenReport(BaseModel):
+    total: int = 0
+    reasons: list[HiddenReason] = []
 
 
 class SearchResponse(BaseModel):
@@ -93,3 +113,5 @@ class SearchResponse(BaseModel):
     partial: bool
     sources: list[SourceReport]
     results: list[PaperResult]
+    filters_active: bool = False
+    hidden: HiddenReport = HiddenReport()

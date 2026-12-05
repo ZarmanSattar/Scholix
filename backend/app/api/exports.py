@@ -9,13 +9,13 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.me import get_me
 from app.core.auth import get_current_clerk_user_id
 from app.core.config import PROJECT_ROOT
-from app.db.models import Project, User
+from app.db.models import FilterPreset, Project, User
 from app.db.session import get_db
 
 router = APIRouter(prefix="/api/v1/me/exports", tags=["privacy"])
@@ -71,7 +71,9 @@ def _purge_expired() -> None:
             continue
 
 
-def _payload(user: User, projects: list[Project]) -> dict:
+def _payload(
+    user: User, projects: list[Project], presets: list[FilterPreset]
+) -> dict:
     """The exported document.
 
     Deliberately carries no user id, no Clerk id and no credentials: it
@@ -97,6 +99,17 @@ def _payload(user: User, projects: list[Project]) -> dict:
                 ),
             }
             for project in projects
+        ],
+        "filter_presets": [
+            {
+                "id": str(preset.id),
+                "name": preset.name,
+                "filters": preset.filters,
+                "created_at": (
+                    preset.created_at.isoformat() if preset.created_at else None
+                ),
+            }
+            for preset in presets
         ],
         "papers": [],
         "analyses": [],
@@ -148,9 +161,19 @@ def create_export(
         .all()
     )
 
+    presets = list(
+        db.execute(
+            select(FilterPreset)
+            .where(FilterPreset.user_id == user.id)
+            .order_by(func.lower(FilterPreset.name), FilterPreset.id)
+        )
+        .scalars()
+        .all()
+    )
+
     export_id = uuid.uuid4()
     path = export_path(user.id, export_id)
-    _write_archive(path, _payload(user, projects))
+    _write_archive(path, _payload(user, projects, presets))
 
     return ExportResponse(id=export_id, expires_at=_expiry(path))
 

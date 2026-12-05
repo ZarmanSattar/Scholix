@@ -2,6 +2,12 @@
 
 import { useState } from "react";
 import { SOURCES } from "@/components/preferences-form";
+import {
+  FIELD_LABELS,
+  FILTER_LABELS,
+  KIND_LABELS,
+  LANGUAGE_LABELS,
+} from "@/components/search-filters";
 
 export type SourceStatus = {
   source: string;
@@ -10,6 +16,7 @@ export type SourceStatus = {
   cached: boolean;
   retry_after_seconds: number | null;
   message: string | null;
+  filtered_at_source: string[];
 };
 
 export type PaperSource = {
@@ -37,7 +44,20 @@ export type Paper = {
   open_access: boolean | null;
   pdf_url: string | null;
   url: string | null;
+  kinds: string[];
+  field_tags: string[];
   sources: PaperSource[];
+};
+
+export type HiddenReason = {
+  filter: string;
+  unknown: number;
+  not_matching: number;
+};
+
+export type HiddenReport = {
+  total: number;
+  reasons: HiddenReason[];
 };
 
 export type SearchReply = {
@@ -46,11 +66,17 @@ export type SearchReply = {
   partial: boolean;
   sources: SourceStatus[];
   results: Paper[];
+  filters_active: boolean;
+  hidden: HiddenReport;
 };
 
 export const RANKING_NOTE =
   "Temporary order based on each source's own ranking. Semantic ranking is " +
   "not added yet.";
+
+export const HIDDEN_NOTE =
+  "This counts only what Scholix hid after reading the replies. It does not " +
+  "include anything a source left out before replying.";
 
 const ABSTRACT_LIMIT = 300;
 const MAX_AUTHORS = 6;
@@ -117,6 +143,23 @@ export function accessLine(value: boolean | null): string {
   return "Open access: unknown";
 }
 
+/** Never claim a kind, field or language the sources did not give. */
+export function kindLine(kinds: string[]): string {
+  if (kinds.length === 0) return "Type: unknown";
+  return `Type: ${kinds.map((k) => KIND_LABELS.get(k) ?? k).join(", ")}`;
+}
+
+export function fieldLine(tags: string[]): string {
+  if (tags.length === 0) return "Field: unknown";
+  return `Field: ${tags.map((t) => FIELD_LABELS.get(t) ?? t).join(", ")}`;
+}
+
+export function languageLine(value: string | null): string {
+  if (!value) return "Language: unknown";
+  const key = value.trim().toLowerCase();
+  return `Language: ${LANGUAGE_LABELS.get(key) ?? value}`;
+}
+
 /** Cut near the limit without splitting a word. */
 export function shorten(text: string): string {
   if (text.length <= ABSTRACT_LIMIT) return text;
@@ -179,6 +222,24 @@ export function statusDetail(entry: SourceStatus): string {
   return `${detail} (wait about ${entry.retry_after_seconds} seconds)`;
 }
 
+/** Which filters this source applied itself, in plain words. */
+export function filteredAtSourceLine(entry: SourceStatus): string | null {
+  const names = entry.filtered_at_source ?? [];
+  if (names.length === 0) return null;
+  const words = names.map((name) => FILTER_LABELS.get(name) ?? name);
+  return `filtered by source: ${words.join(", ")}`;
+}
+
+export function hiddenReasonLine(reason: HiddenReason): string {
+  const label = FILTER_LABELS.get(reason.filter) ?? reason.filter;
+  const parts: string[] = [];
+  if (reason.unknown > 0) parts.push(`${reason.unknown} unknown`);
+  if (reason.not_matching > 0) {
+    parts.push(`${reason.not_matching} not matching`);
+  }
+  return `${label}: ${parts.join(", ")}`;
+}
+
 function Abstract({ text }: { text: string | null }) {
   const [open, setOpen] = useState(false);
 
@@ -206,14 +267,38 @@ function Abstract({ text }: { text: string | null }) {
 export function SourceStatusList({ sources }: { sources: SourceStatus[] }) {
   return (
     <ul className="flex flex-col gap-1 border-t border-black pt-3">
-      {sources.map((entry) => (
-        <li key={entry.source} className="text-sm">
-          <span className="font-medium">{sourceLabel(entry.source)}</span>
-          {": "}
-          {statusDetail(entry)}
-        </li>
-      ))}
+      {sources.map((entry) => {
+        const applied = filteredAtSourceLine(entry);
+        return (
+          <li key={entry.source} className="text-sm">
+            <span className="font-medium">{sourceLabel(entry.source)}</span>
+            {": "}
+            {statusDetail(entry)}
+            {applied !== null && ` — ${applied}`}
+          </li>
+        );
+      })}
     </ul>
+  );
+}
+
+export function HiddenSummary({ hidden }: { hidden: HiddenReport }) {
+  if (hidden.total === 0) return null;
+
+  // When every paper was hidden, the empty-results box says so. Saying it
+  // here as well would repeat the same sentence twice on one screen.
+  return (
+    <div className="flex flex-col gap-1 border border-black p-3">
+      <p className="font-medium">Hidden by filters: {hidden.total}</p>
+      {hidden.reasons.length > 0 && (
+        <ul className="text-sm">
+          {hidden.reasons.map((reason) => (
+            <li key={reason.filter}>{hiddenReasonLine(reason)}</li>
+          ))}
+        </ul>
+      )}
+      <p className="text-sm">{HIDDEN_NOTE}</p>
+    </div>
   );
 }
 
@@ -233,6 +318,14 @@ function ResultCard({ paper }: { paper: Paper }) {
         {paper.year === null ? "Year unknown" : paper.year}
         {" · "}
         {paper.venue ?? "Venue unknown"}
+      </p>
+
+      <p className="text-sm">
+        {kindLine(paper.kinds)}
+        {" · "}
+        {fieldLine(paper.field_tags)}
+        {" · "}
+        {languageLine(paper.language)}
       </p>
 
       <p className="text-sm">

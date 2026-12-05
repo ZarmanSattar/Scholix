@@ -9,6 +9,7 @@ from app.api.me import get_me
 from app.core.auth import get_current_clerk_user_id
 from app.db.session import get_db
 from app.search import service
+from app.search.filters import SearchFilters
 from app.search.models import SOURCE_ORDER, SearchResponse
 
 router = APIRouter(prefix="/api/v1", tags=["search"])
@@ -20,18 +21,22 @@ NO_SOURCES = (
     "then search again."
 )
 
+NONE_CHOSEN = "None of the chosen sources is switched on in Preferences."
+
 
 class SearchRequest(BaseModel):
-    """A search phrase, and nothing else.
+    """A search phrase and, optionally, filters to narrow it.
 
-    The sources to search are taken from the signed-in user's saved
-    preferences, never from the request, so a caller cannot widen the
-    search or name a source of their own.
+    The sources to search start from the signed-in user's saved
+    preferences. A request may take some of them away through
+    `filters.sources`, but there is no way to add one, so a caller can
+    never widen the search or name a source of their own.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     query: Annotated[str, StringConstraints(min_length=1, max_length=MAX_QUERY)]
+    filters: SearchFilters | None = None
 
     @field_validator("query", mode="before")
     @classmethod
@@ -70,4 +75,16 @@ def search_papers(
             status_code=status.HTTP_400_BAD_REQUEST, detail=NO_SOURCES
         )
 
-    return service.run_search(clerk_user_id, payload.query, enabled)
+    filters = payload.filters or SearchFilters()
+
+    if filters.sources is not None:
+        # Narrowing only: a source that is switched off stays off, and the
+        # ones left out are never asked.
+        chosen = set(filters.sources)
+        enabled = [name for name in enabled if name in chosen]
+        if not enabled:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=NONE_CHOSEN
+            )
+
+    return service.run_search(clerk_user_id, payload.query, enabled, filters)
