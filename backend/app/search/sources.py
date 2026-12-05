@@ -134,7 +134,11 @@ def _parse_semantic(body: bytes) -> list[Record]:
     payload = _load_json(body)
     items = payload.get("data")
     if items is None:
-        # "total": 0 with no data is a valid empty result.
+        # No "data" at all is only acceptable alongside "total": 0, which is
+        # how this source reports an empty result. Anything else is a reply
+        # we do not understand rather than a search with no matches.
+        if clean_int(payload.get("total")) != 0:
+            raise ValueError("unexpected reply shape")
         items = []
     if not isinstance(items, list):
         raise ValueError("unexpected reply shape")
@@ -227,8 +231,7 @@ def _openalex_abstract(index: object) -> str | None:
 def _parse_openalex(body: bytes) -> list[Record]:
     payload = _load_json(body)
     items = payload.get("results")
-    if items is None:
-        items = []
+    # A reply without a "results" list is unreadable, not an empty search.
     if not isinstance(items, list):
         raise ValueError("unexpected reply shape")
 
@@ -395,13 +398,11 @@ def _parse_arxiv(body: bytes) -> list[Record]:
 def _parse_crossref(body: bytes) -> list[Record]:
     payload = _load_json(body)
     message = payload.get("message")
-    if message is None:
-        message = {}
+    # Both the envelope and its "items" list must be there; a reply missing
+    # either is unreadable, not an empty search.
     if not isinstance(message, dict):
         raise ValueError("unexpected reply shape")
     items = message.get("items")
-    if items is None:
-        items = []
     if not isinstance(items, list):
         raise ValueError("unexpected reply shape")
 

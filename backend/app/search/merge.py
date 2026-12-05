@@ -36,71 +36,89 @@ class _Union:
             self._parent[max(left_root, right_root)] = min(left_root, right_root)
 
 
-def _link_by_identifier(records: list[Record], union: _Union) -> list[bool]:
+def _link_by_identifier(records: list[Record], union: _Union) -> None:
     """Join records that share a DOI, an arXiv id or a source id."""
-    linked = [False] * len(records)
     by_doi: dict[str, int] = {}
     by_arxiv: dict[str, int] = {}
     by_source_id: dict[tuple[str, str], int] = {}
 
     for index, record in enumerate(records):
         if record.doi:
-            seen = by_doi.get(record.doi)
-            if seen is None:
-                by_doi[record.doi] = index
-            else:
-                union.union(index, seen)
-                linked[index] = linked[seen] = True
+            first = by_doi.setdefault(record.doi, index)
+            if first != index:
+                union.union(index, first)
 
         if record.arxiv_id:
-            seen = by_arxiv.get(record.arxiv_id)
-            if seen is None:
-                by_arxiv[record.arxiv_id] = index
-            else:
-                union.union(index, seen)
-                linked[index] = linked[seen] = True
+            first = by_arxiv.setdefault(record.arxiv_id, index)
+            if first != index:
+                union.union(index, first)
 
         key = (record.source, record.source_id)
-        seen = by_source_id.get(key)
-        if seen is None:
-            by_source_id[key] = index
-        else:
-            union.union(index, seen)
-            linked[index] = linked[seen] = True
-
-    return linked
+        first = by_source_id.setdefault(key, index)
+        if first != index:
+            union.union(index, first)
 
 
-def _link_by_description(
-    records: list[Record], union: _Union, linked: list[bool]
-) -> None:
-    """Join look-alikes that no identifier connected.
+def _group_facts(records: list[Record], union: _Union) -> dict[int, dict]:
+    """Per group: every description key it offers, and every DOI it holds.
 
-    Title, year and first author must all match and be known, and two
-    different publisher DOIs rule a match out.
+    A key needs all three of normalised title, year and first author, and
+    may come from any member, so a group speaks for all of its records.
     """
-    buckets: dict[tuple, list[int]] = {}
+    facts: dict[int, dict] = {}
     for index, record in enumerate(records):
-        if linked[index]:
-            continue
-        key, author = record.title_key, record.first_author_key
-        if not key or record.year is None or not author:
-            continue
-        buckets.setdefault((key, record.year, author), []).append(index)
+        entry = facts.setdefault(
+            union.find(index), {"keys": set(), "dois": set()}
+        )
+        if record.doi:
+            entry["dois"].add(record.doi)
+        title, author = record.title_key, record.first_author_key
+        if title and record.year is not None and author:
+            entry["keys"].add((title, record.year, author))
+    return facts
 
-    for members in buckets.values():
-        clusters: list[list] = []
-        for index in members:
-            dois = {records[index].doi} if records[index].doi else set()
-            for cluster in clusters:
-                if cluster[1] and dois and cluster[1] != dois:
+
+def _may_join(left: dict, right: dict) -> bool:
+    """Two groups that both carry publisher DOIs must share one."""
+    if left["dois"] and right["dois"]:
+        return bool(left["dois"] & right["dois"])
+    return True
+
+
+def _join_one_pair(records: list[Record], union: _Union) -> bool:
+    """Join the first compatible pair of groups sharing a key."""
+    facts = _group_facts(records, union)
+    owners: dict[tuple, list[int]] = {}
+
+    # Groups are visited by their earliest record, and each group's keys in
+    # sorted order, so the same replies always join in the same sequence.
+    for root in sorted(facts):
+        entry = facts[root]
+        for key in sorted(entry["keys"]):
+            holders = owners.setdefault(key, [])
+            for other in holders:
+                if union.find(other) == union.find(root):
                     continue
-                union.union(index, cluster[0])
-                cluster[0] = union.find(index)
-                cluster[1] = cluster[1] | dois
-                break
-            else:
-                clusters.append([union.find(index), set(dois)])
+                if _may_join(facts[other], entry):
+                    union.union(other, root)
+                    return True
+            holders.append(root)
+    return False
+
+
+def _link_by_description(records: list[Record], union: _Union) -> None:
+    """Join whole groups that describe the same paper.
+
+    This runs after identifier matching and considers groups that are
+    already joined, because a group inherits every key and DOI its members
+    brought with them. That inheritance is what stops a preprint from
+    pulling two different publisher DOIs together: once it has joined the
+    first, the second no longer shares a DOI with it and is refused.
+    """
+    # Re-read the groups after each join, since a joined group can go on to
+    # match further groups through a key it has just inherited.
+    while _join_one_pair(records, union):
+        pass
 
 
 def _first(members: list[Record], attribute: str):
@@ -196,8 +214,8 @@ def merge_records(records_by_source: dict[str, list[Record]]) -> list[PaperResul
         return []
 
     union = _Union(len(records))
-    linked = _link_by_identifier(records, union)
-    _link_by_description(records, union, linked)
+    _link_by_identifier(records, union)
+    _link_by_description(records, union)
 
     clusters: dict[int, list[Record]] = {}
     for index, record in enumerate(records):

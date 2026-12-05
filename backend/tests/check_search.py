@@ -492,6 +492,55 @@ def run():
               state(nothing, "semantic_scholar")["status"] == "ok"
               and state(nothing, "semantic_scholar")["result_count"] == 0)
 
+        # ---- review fixes
+        def replies(**chosen):
+            fresh()
+            empty = {"semantic_scholar": {"total": 0, "offset": 0},
+                     "openalex": {"results": []},
+                     "crossref": {"message": {"items": []}}}
+            for name, body in empty.items():
+                plan[name] = [(200, json.dumps(chosen.get(name, body)).encode(), {})]
+            feed = chosen.get("arxiv", ARXIV.split("<entry>")[0] + "</feed>")
+            plan["arxiv"] = [(200, feed.encode(), {})]
+
+        lopez = [{"given": "Maria", "family": "Lopez"}]
+        preprint = (ARXIV.split("<entry>")[0]
+                    + entry("2401.00001v1", "One Paper", 2024, "Maria Lopez") + "</feed>")
+        replies(
+            openalex={"results": [work(9, "One Paper", "10.1000/x", 2024,
+                                       "Maria Lopez", 3, True, None)]},
+            crossref={"message": {"items": [
+                item("10.1000/x", "One Paper", 2024, author=lopez)]}},
+            arxiv=preprint)
+        joined = search("preprint joins")
+        check("preprint joins a paper already matched by DOI",
+              len(joined["results"]) == 1
+              and sorted(s["source"] for s in joined["results"][0]["sources"])
+              == ["arxiv", "crossref", "openalex"])
+        replies(
+            openalex={"results": [work(9, "One Paper", "10.1000/x", 2024,
+                                       "Maria Lopez", 3, True, None)]},
+            crossref={"message": {"items": [
+                item("10.1000/x", "One Paper", 2024, author=lopez),
+                item("10.1000/y", "One Paper", 2024, author=lopez)]}},
+            arxiv=preprint)
+        apart = search("two dois")
+        dois = [r["doi"] for r in apart["results"] if r["doi"]]
+        check("two different DOIs are never joined through a preprint",
+              sorted(dois) == ["10.1000/x", "10.1000/y"])
+
+        replies()
+        empty_ok = search("valid empty")
+        check("empty replies count as no matches",
+              empty_ok["results"] == [] and empty_ok["partial"] is False)
+        replies(semantic_scholar={"message": "Internal error"},
+                openalex={"error": "Invalid query"},
+                crossref={"status": "failed", "message": "bad request"})
+        wrong = search("error bodies")
+        check("error replies are not shown as no matches",
+              all(state(wrong, name)["status"] == "error"
+                  for name in ("semantic_scholar", "openalex", "crossref")))
+
         # ---- rate limits and backoff
         fresh()
         plan["semantic_scholar"] = [(429, b"{}", {}), (429, b"{}", {})]
