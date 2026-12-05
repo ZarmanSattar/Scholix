@@ -14,6 +14,11 @@ import {
 
 const MAX_QUERY = 300;
 
+/** One whole search, from asking for a token to reading the reply. */
+const SEARCH_LIMIT_MS = 30_000;
+
+const TOO_LONG = "The search took too long. Please try again.";
+
 const KNOWN_SOURCES = SOURCES.map((entry) => entry.value as string);
 
 type Account =
@@ -66,11 +71,27 @@ export default function SearchPanel({
   const [lastQuery, setLastQuery] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const timerRef = useRef<number | null>(null);
+  // Counts searches, so a reply or a time limit belonging to an older one
+  // can be recognised and ignored.
+  const runRef = useRef(0);
   // Used when sessionStorage is unavailable, so agreement still holds for
   // the life of this page.
   const remembered = useRef<string[] | null>(null);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => {
+    const aborts = abortRef;
+    const timers = timerRef;
+    const runs = runRef;
+    return () => {
+      // Leaving the page must stay silent: drop the requests, the timer and
+      // any callback still holding the current run number.
+      aborts.current?.abort();
+      if (timers.current !== null) window.clearTimeout(timers.current);
+      timers.current = null;
+      runs.current += 1;
+    };
+  }, []);
 
   const token = useCallback(async (): Promise<string | null> => {
     try {
@@ -193,14 +214,49 @@ export default function SearchPanel({
     return () => controller.abort();
   }, [token, loadAccount]);
 
-  function fresh(): AbortSignal {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    return controller.signal;
+  function stopTimer() {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
   }
 
-  async function send(text: string, bearer: string, signal: AbortSignal) {
+  /**
+   * Begin a run: drop whatever came before and start the time limit.
+   *
+   * The limit is a timer rather than a race, so it still fires when asking
+   * for a token never settles.
+   */
+  function startRun(): { signal: AbortSignal; run: number } {
+    abortRef.current?.abort();
+    stopTimer();
+
+    const run = runRef.current + 1;
+    runRef.current = run;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      // A newer search, or leaving the page, has taken over.
+      if (runRef.current !== run) return;
+      controller.abort();
+      setPhase({ kind: "idle" });
+      setSearchError(TOO_LONG);
+    }, SEARCH_LIMIT_MS);
+
+    return { signal: controller.signal, run };
+  }
+
+  async function send(
+    text: string,
+    bearer: string,
+    signal: AbortSignal,
+    run: number,
+  ) {
+    const gone = () => runRef.current !== run || signal.aborted;
+
     let response: Response;
     try {
       // The search text travels in the body, never in the address.
@@ -214,13 +270,13 @@ export default function SearchPanel({
         signal,
       });
     } catch (caught) {
-      if (signal.aborted || (caught as Error)?.name === "AbortError") return;
+      if (gone() || (caught as Error)?.name === "AbortError") return;
       setPhase({ kind: "idle" });
       setSearchError(unreachable(apiBase));
       return;
     }
 
-    if (signal.aborted) return;
+    if (gone()) return;
 
     if (response.status === 403) {
       setAccount({ kind: "deleting" });
@@ -248,7 +304,7 @@ export default function SearchPanel({
       } else {
         message = `Something went wrong with the search (HTTP ${response.status}).`;
       }
-      if (signal.aborted) return;
+      if (gone()) return;
       setPhase({ kind: "idle" });
       setSearchError(message);
       return;
@@ -256,12 +312,12 @@ export default function SearchPanel({
 
     try {
       const body = (await response.json()) as SearchReply;
-      if (signal.aborted) return;
+      if (gone()) return;
       setReply(body);
       setLastQuery(text);
       setPhase({ kind: "done" });
     } catch {
-      if (signal.aborted) return;
+      if (gone()) return;
       setPhase({ kind: "idle" });
       setSearchError("The server sent a response we could not read.");
     }
@@ -269,44 +325,53 @@ export default function SearchPanel({
 
   /** Refresh the source choices, ask for agreement if needed, then search. */
   async function begin(text: string) {
-    const signal = fresh();
-    setSearchError(null);
-    setPhase({ kind: "searching" });
+    const { signal, run } = startRun();
+    const gone = () => runRef.current !== run || signal.aborted;
 
-    const bearer = await token();
-    if (signal.aborted) return;
-    if (!bearer) {
-      setPhase({ kind: "idle" });
-      setSearchError(signInFailed());
-      return;
+    try {
+      setSearchError(null);
+      setPhase({ kind: "searching" });
+
+      const bearer = await token();
+      if (gone()) return;
+      if (!bearer) {
+        setPhase({ kind: "idle" });
+        setSearchError(signInFailed());
+        return;
+      }
+
+      // Always re-read the choices so the disclosure names what is current.
+      const outcome = await loadAccount(bearer, signal);
+      if (outcome === null || gone()) return;
+      setAccount(outcome);
+
+      if (outcome.kind !== "ready") {
+        // The account error is rendered on its own below, so it is not also
+        // repeated as a search error.
+        setPhase({ kind: "idle" });
+        return;
+      }
+
+      if (outcome.enabled.length === 0) {
+        // Nothing is switched on, so nothing is sent.
+        setPhase({ kind: "idle" });
+        return;
+      }
+
+      const agreed = readAgreed();
+      const unseen = outcome.enabled.filter((name) => !agreed.includes(name));
+      if (unseen.length > 0) {
+        // Ask first: nothing reaches the search endpoint yet.
+        setPhase({ kind: "confirm", query: text, sources: outcome.enabled });
+        return;
+      }
+
+      await send(text, bearer, signal, run);
+    } finally {
+      // The limit covers the work above only. Reading the agreement box is
+      // the reader's own time, and a newer search owns its own timer.
+      if (runRef.current === run) stopTimer();
     }
-
-    // Always re-read the choices so the disclosure names what is current.
-    const outcome = await loadAccount(bearer, signal);
-    if (outcome === null || signal.aborted) return;
-    setAccount(outcome);
-
-    if (outcome.kind !== "ready") {
-      setPhase({ kind: "idle" });
-      if (outcome.kind === "error") setSearchError(outcome.message);
-      return;
-    }
-
-    if (outcome.enabled.length === 0) {
-      // Nothing is switched on, so nothing is sent.
-      setPhase({ kind: "idle" });
-      return;
-    }
-
-    const agreed = readAgreed();
-    const unseen = outcome.enabled.filter((name) => !agreed.includes(name));
-    if (unseen.length > 0) {
-      // Ask first: nothing reaches the search endpoint yet.
-      setPhase({ kind: "confirm", query: text, sources: outcome.enabled });
-      return;
-    }
-
-    await send(text, bearer, signal);
   }
 
   function agree() {
@@ -317,6 +382,7 @@ export default function SearchPanel({
   }
 
   function cancel() {
+    stopTimer();
     setPhase({ kind: "idle" });
   }
 
@@ -447,6 +513,12 @@ export default function SearchPanel({
 
       {reply !== null && phase.kind !== "searching" && (
         <div className="flex flex-col gap-4">
+          {/* Names the search these results came from, so results left over
+              from an earlier search are never mistaken for new ones. */}
+          {lastQuery !== null && (
+            <p className="font-medium">Results for: {lastQuery}</p>
+          )}
+
           <SourceStatusList sources={reply.sources} />
 
           {reply.partial && (
