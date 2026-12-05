@@ -1,0 +1,275 @@
+"use client";
+
+import { useState } from "react";
+import { SOURCES } from "@/components/preferences-form";
+
+export type SourceStatus = {
+  source: string;
+  status: "ok" | "rate_limited" | "timeout" | "error";
+  result_count: number;
+  cached: boolean;
+  retry_after_seconds: number | null;
+  message: string | null;
+};
+
+export type PaperSource = {
+  source: string;
+  source_id: string;
+  url: string | null;
+  year: number | null;
+  citation_count: number | null;
+};
+
+export type Paper = {
+  id: string;
+  title: string;
+  authors: string[];
+  year: number | null;
+  venue: string | null;
+  type: string | null;
+  language: string | null;
+  fields: string[];
+  abstract: string | null;
+  doi: string | null;
+  arxiv_id: string | null;
+  citation_count: number | null;
+  citation_source: string | null;
+  open_access: boolean | null;
+  pdf_url: string | null;
+  url: string | null;
+  sources: PaperSource[];
+};
+
+export type SearchReply = {
+  query: string;
+  ranking: string;
+  partial: boolean;
+  sources: SourceStatus[];
+  results: Paper[];
+};
+
+export const RANKING_NOTE =
+  "Temporary order based on each source's own ranking. Semantic ranking is " +
+  "not added yet.";
+
+const ABSTRACT_LIMIT = 300;
+const MAX_AUTHORS = 6;
+
+const LABELS = new Map<string, string>(
+  SOURCES.map((entry) => [entry.value as string, entry.label as string]),
+);
+
+export function sourceLabel(value: string): string {
+  return LABELS.get(value) ?? value;
+}
+
+/** Keep only addresses that are safe to put in an href. */
+export function safeUrl(value: string | null | undefined): string | null {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+function Outside({
+  href,
+  children,
+}: {
+  href: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="underline"
+    >
+      {children}
+    </a>
+  );
+}
+
+export function authorLine(authors: string[]): string {
+  if (authors.length === 0) return "Authors unknown";
+  if (authors.length <= MAX_AUTHORS) return authors.join(", ");
+  const shown = authors.slice(0, MAX_AUTHORS).join(", ");
+  return `${shown} and ${authors.length - MAX_AUTHORS} more`;
+}
+
+export function citationLine(paper: Paper): string {
+  if (paper.citation_count === null) return "Citations: unknown";
+  const named = paper.citation_source
+    ? ` (${sourceLabel(paper.citation_source)})`
+    : "";
+  return `Citations: ${paper.citation_count}${named}`;
+}
+
+export function accessLine(value: boolean | null): string {
+  if (value === true) return "Open access: yes";
+  if (value === false) return "Open access: no";
+  return "Open access: unknown";
+}
+
+/** Cut near the limit without splitting a word. */
+export function shorten(text: string): string {
+  if (text.length <= ABSTRACT_LIMIT) return text;
+  const slice = text.slice(0, ABSTRACT_LIMIT);
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut = lastSpace > ABSTRACT_LIMIT - 60 ? slice.slice(0, lastSpace) : slice;
+  return `${cut.trimEnd()}…`;
+}
+
+export type FoundInLink = {
+  key: string;
+  name: string;
+  href: string | null;
+};
+
+/**
+ * One entry per contributing record, keeping them all.
+ *
+ * When a source contributed more than once its entries are numbered, so
+ * "OpenAlex, OpenAlex" reads "OpenAlex (1), OpenAlex (2)". A source that
+ * appears once is left unnumbered. The key carries the position as well as
+ * the ids, so it stays unique even if a source repeats the same record id.
+ */
+export function foundInLinks(sources: PaperSource[]): FoundInLink[] {
+  const totals = new Map<string, number>();
+  for (const entry of sources) {
+    totals.set(entry.source, (totals.get(entry.source) ?? 0) + 1);
+  }
+
+  const seen = new Map<string, number>();
+  return sources.map((entry, index) => {
+    const ordinal = (seen.get(entry.source) ?? 0) + 1;
+    seen.set(entry.source, ordinal);
+    const name = sourceLabel(entry.source);
+    const repeated = (totals.get(entry.source) ?? 0) > 1;
+    return {
+      key: `${entry.source}:${entry.source_id}:${index}`,
+      name: repeated ? `${name} (${ordinal})` : name,
+      href: safeUrl(entry.url),
+    };
+  });
+}
+
+/** The text after a source's name in its status line. */
+export function statusDetail(entry: SourceStatus): string {
+  const parts: string[] = [];
+  if (entry.status === "ok") {
+    parts.push(
+      `${entry.result_count} ${entry.result_count === 1 ? "result" : "results"}`,
+    );
+    if (entry.cached) parts.push("cached");
+  } else if (entry.message) {
+    parts.push(entry.message);
+  } else {
+    parts.push(entry.status);
+  }
+
+  const detail = parts.join(" — ");
+  if (entry.retry_after_seconds === null) return detail;
+  return `${detail} (wait about ${entry.retry_after_seconds} seconds)`;
+}
+
+function Abstract({ text }: { text: string | null }) {
+  const [open, setOpen] = useState(false);
+
+  if (text === null || text.trim() === "") {
+    return <p className="text-sm">No abstract available</p>;
+  }
+
+  const long = text.length > ABSTRACT_LIMIT;
+  return (
+    <div className="text-sm">
+      <p>{open || !long ? text : shorten(text)}</p>
+      {long && (
+        <button
+          type="button"
+          onClick={() => setOpen((current) => !current)}
+          className="mt-1 underline"
+        >
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function SourceStatusList({ sources }: { sources: SourceStatus[] }) {
+  return (
+    <ul className="flex flex-col gap-1 border-t border-black pt-3">
+      {sources.map((entry) => (
+        <li key={entry.source} className="text-sm">
+          <span className="font-medium">{sourceLabel(entry.source)}</span>
+          {": "}
+          {statusDetail(entry)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ResultCard({ paper }: { paper: Paper }) {
+  const link = safeUrl(paper.url);
+  const pdf = safeUrl(paper.pdf_url);
+
+  return (
+    <li className="border border-black p-3">
+      <h3 className="font-medium">
+        {link ? <Outside href={link}>{paper.title}</Outside> : paper.title}
+      </h3>
+
+      <p className="text-sm">{authorLine(paper.authors)}</p>
+
+      <p className="text-sm">
+        {paper.year === null ? "Year unknown" : paper.year}
+        {" · "}
+        {paper.venue ?? "Venue unknown"}
+      </p>
+
+      <p className="text-sm">
+        {citationLine(paper)}
+        {" · "}
+        {accessLine(paper.open_access)}
+        {" · "}
+        {pdf ? <Outside href={pdf}>PDF</Outside> : "PDF: unknown"}
+      </p>
+
+      <p className="text-sm">
+        Found in:{" "}
+        {foundInLinks(paper.sources).map((entry, index) => (
+          <span key={entry.key}>
+            {index > 0 && ", "}
+            {entry.href ? (
+              <Outside href={entry.href}>{entry.name}</Outside>
+            ) : (
+              entry.name
+            )}
+          </span>
+        ))}
+      </p>
+
+      <div className="mt-2">
+        <Abstract text={paper.abstract} />
+      </div>
+    </li>
+  );
+}
+
+export function ResultList({ results }: { results: Paper[] }) {
+  return (
+    <ul className="flex flex-col gap-3">
+      {results.map((paper) => (
+        <ResultCard key={paper.id} paper={paper} />
+      ))}
+    </ul>
+  );
+}

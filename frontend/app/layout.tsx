@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Geist, Geist_Mono } from "next/font/google";
 import {
   ClerkProvider,
@@ -34,7 +35,21 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full flex flex-col bg-white text-black">
         <ClerkProvider>
           <header className="flex items-center justify-between border-b border-black px-4 py-3">
-            <span className="font-medium">Scholix</span>
+            <div className="flex items-center gap-4">
+              <span className="font-medium">Scholix</span>
+              <Suspense>
+                <Show when="signed-in">
+                  <nav className="flex items-center gap-3">
+                    <Link href="/" className="underline">
+                      Dashboard
+                    </Link>
+                    <Link href="/search" className="underline">
+                      Search
+                    </Link>
+                  </nav>
+                </Show>
+              </Suspense>
+            </div>
             <Suspense>
               <Show when="signed-out">
                 <div className="flex items-center gap-3">
