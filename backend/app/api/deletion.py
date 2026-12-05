@@ -16,6 +16,7 @@ from app.core.auth import get_current_clerk_user_id
 from app.core.config import settings
 from app.db.models import DeletionRequest, User
 from app.db.session import get_db
+from app.search import service as search_service
 
 router = APIRouter(prefix="/api/v1/me", tags=["privacy"])
 
@@ -64,6 +65,9 @@ def purge_records(db: Session, clerk_user_id: str) -> None:
     """Delete only this user's row; their projects cascade with it."""
     db.execute(delete(User).where(User.clerk_user_id == clerk_user_id))
     db.commit()
+    # Their cached search replies go too, so nothing of theirs is left in
+    # memory either.
+    search_service.clear_user(clerk_user_id)
 
 
 def delete_clerk_user(clerk_user_id: str) -> None:

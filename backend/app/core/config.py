@@ -28,5 +28,8 @@ class Settings(BaseSettings):
     clerk_secret_key: SecretStr = SecretStr("")
     clerk_issuer: str = ""
 
+    openalex_api_key: SecretStr = SecretStr("")
+    semantic_scholar_api_key: SecretStr = SecretStr("")
+
 
 settings = Settings()
