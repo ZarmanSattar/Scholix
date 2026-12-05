@@ -2,6 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
+import SavedPapers from "@/components/saved-papers";
+import {
+  resolveActiveProject,
+  writeActiveProjectId,
+} from "@/lib/active-project";
 
 export type Project = {
   id: string;
@@ -16,27 +21,6 @@ type Status =
 
 const MAX_NAME = 200;
 const EMPTY_NAME = "Project name cannot be empty.";
-
-function storageKey(userId: string): string {
-  return `scholix:active-project:${userId}`;
-}
-
-function readActiveId(userId: string): string | null {
-  try {
-    return window.localStorage.getItem(storageKey(userId));
-  } catch {
-    // Private mode or blocked site data: fall back to no stored choice.
-    return null;
-  }
-}
-
-function writeActiveId(userId: string, projectId: string): void {
-  try {
-    window.localStorage.setItem(storageKey(userId), projectId);
-  } catch {
-    // Remembering the active project is a convenience, never required.
-  }
-}
 
 function messageFor(statusCode: number, action: "load" | "save"): string {
   if (statusCode === 422) {
@@ -142,16 +126,14 @@ export default function ProjectsPanel({
         setProjects(loaded);
 
         // Restore the remembered project, but only if it is still one of
-        // this user's projects; otherwise fall back to the newest.
-        const stored = readActiveId(userId);
-        const restored =
-          stored !== null && loaded.some((project) => project.id === stored)
-            ? stored
-            : (loaded[0]?.id ?? null);
-        setActiveId(restored);
-        if (restored !== null && restored !== stored) {
-          writeActiveId(userId, restored);
-        }
+        // this user's projects; otherwise fall back to the newest. The
+        // Search page uses the same rule, from the same shared helper.
+        setActiveId(
+          resolveActiveProject(
+            userId,
+            loaded.map((project) => project.id),
+          ),
+        );
 
         setStatus({ kind: "ready" });
       } catch {
@@ -169,7 +151,7 @@ export default function ProjectsPanel({
 
   function activate(projectId: string) {
     setActiveId(projectId);
-    writeActiveId(userId, projectId);
+    writeActiveProjectId(userId, projectId);
   }
 
   async function create() {
@@ -230,7 +212,7 @@ export default function ProjectsPanel({
       // Newest first, matching the order the server returns.
       setProjects((current) => [created, ...current]);
       setActiveId(created.id);
-      writeActiveId(userId, created.id);
+      writeActiveProjectId(userId, created.id);
       setName("");
       setCreating(false);
     } catch {
@@ -327,9 +309,15 @@ export default function ProjectsPanel({
       )}
 
       {active !== null && (
-        <div className="border-t border-black pt-4">
-          <h3 className="font-medium">{active.name}</h3>
-          <p>Saved papers: none yet</p>
+        <div className="flex flex-col gap-3 border-t border-black pt-4">
+          {/* Keyed by project, so switching starts a fresh list rather
+              than showing the previous project's papers. */}
+          <SavedPapers
+            key={active.id}
+            apiBase={apiBase}
+            projectId={active.id}
+            projectName={active.name}
+          />
           <p>Analysis readiness: nothing to analyse yet</p>
         </div>
       )}

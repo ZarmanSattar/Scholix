@@ -2,11 +2,15 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
+    Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -16,6 +20,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.session import Base
 
 DEFAULT_ENABLED_SOURCES = ["semantic_scholar", "openalex", "arxiv", "crossref"]
+
+PAPER_STATUSES = ("metadata_only", "pending", "ready", "failed")
 
 
 class User(Base):
@@ -112,6 +118,71 @@ class FilterPreset(Base):
     )
     name: Mapped[str] = mapped_column(String(60), nullable=False)
     filters: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class SavedPaper(Base):
+    """A paper a reader explicitly saved into one of their projects.
+
+    Only the metadata the sources actually gave is stored; anything they
+    did not say stays null. `dedup_key` carries whichever identifier the
+    paper was recognised by, and is unique within a project so two
+    simultaneous saves cannot both succeed.
+    """
+
+    __tablename__ = "saved_papers"
+    __table_args__ = (
+        CheckConstraint(
+            r"title ~ '\S'", name="ck_saved_papers_title_not_blank"
+        ),
+        CheckConstraint(
+            "status IN ('metadata_only', 'pending', 'ready', 'failed')",
+            name="ck_saved_papers_status",
+        ),
+        UniqueConstraint(
+            "project_id", "dedup_key", name="uq_saved_papers_project_dedup"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    dedup_key: Mapped[str] = mapped_column(String(200), nullable=False)
+
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    authors: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    venue: Mapped[str | None] = mapped_column(Text, nullable=True)
+    type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    language: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    abstract: Mapped[str | None] = mapped_column(Text, nullable=True)
+    doi: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    arxiv_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    citation_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    citation_source: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    open_access: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    pdf_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    fields: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    kinds: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    field_tags: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    sources: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="metadata_only",
+        server_default="metadata_only",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

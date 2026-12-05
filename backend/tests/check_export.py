@@ -15,13 +15,14 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import delete, select
 
 from app.api import exports
 from app.api.me import PreferencesUpdate, update_me
 from app.api.projects import ProjectCreate, create_project
-from app.db.models import User
+from app.api.saved_papers import PaperIn, save_paper
+from app.db.models import Project, User
 from app.db.session import SessionLocal
 from app.main import app
 
@@ -43,6 +44,29 @@ def setup(user, role, institution, project_names):
     for name in project_names:
         with SessionLocal() as db:
             create_project(payload=ProjectCreate(name=name), clerk_user_id=user, db=db)
+
+
+def save_sample(user, title):
+    """Save one paper into the user's first project."""
+    with SessionLocal() as db:
+        project_id = db.scalar(
+            select(Project.id)
+            .join(User, Project.user_id == User.id)
+            .where(User.clerk_user_id == user)
+            .order_by(Project.created_at)
+        )
+    with SessionLocal() as db:
+        return save_paper(
+            project_id=project_id,
+            payload=PaperIn(
+                title=title,
+                year=2024,
+                sources=[{"source": "arxiv", "source_id": title}],
+            ),
+            response=Response(),
+            clerk_user_id=user,
+            db=db,
+        )
 
 
 def user_id(user):
@@ -101,6 +125,8 @@ with tempfile.TemporaryDirectory() as folder:
     try:
         setup(A, "Student A", "Alpha University", ["Alpha one", "Alpha two"])
         setup(B, "Student B", "Bravo University", ["Bravo secret"])
+        save_sample(A, "Alpha Saved Paper")
+        save_sample(B, "Bravo Saved Paper")
 
         made = create(A)
         left = (made.expires_at - datetime.now(timezone.utc)).total_seconds()
@@ -132,8 +158,25 @@ with tempfile.TemporaryDirectory() as folder:
               {p["name"] for p in data["projects"]} == {"Alpha one", "Alpha two"}
               and all(set(p) == {"id", "name", "created_at"} for p in data["projects"]))
         check("no other user's data", "Bravo" not in text and B not in text)
-        check("later data types are empty",
-              data["papers"] == [] and data["analyses"] == [] and data["reports"] == [])
+        check("own saved papers included",
+              [p["title"] for p in data["papers"]] == ["Alpha Saved Paper"])
+        check("saved papers carry their project, status and date",
+              all(set(p) == {
+                  "project_id", "title", "authors", "year", "venue", "type",
+                  "language", "fields", "abstract", "doi", "arxiv_id",
+                  "citation_count", "citation_source", "open_access",
+                  "pdf_url", "url", "kinds", "field_tags", "sources",
+                  "status", "saved_at"} for p in data["papers"])
+              and data["papers"][0]["status"] == "metadata_only"
+              and data["papers"][0]["project_id"] in
+              {p["id"] for p in data["projects"]}
+              and bool(data["papers"][0]["saved_at"]))
+        check("unknown paper metadata stays unknown",
+              data["papers"][0]["venue"] is None
+              and data["papers"][0]["doi"] is None
+              and data["papers"][0]["citation_count"] is None)
+        check("later data types are still empty",
+              data["analyses"] == [] and data["reports"] == [])
 
         foreign = download(B, made.id)
         unknown = download(B, uuid.uuid4())

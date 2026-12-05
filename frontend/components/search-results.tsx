@@ -70,6 +70,18 @@ export type SearchReply = {
   hidden: HiddenReport;
 };
 
+export type SaveState = "idle" | "saving" | "saved" | "error";
+
+/**
+ * How a result card offers saving. Left out entirely when there is no
+ * project to save into, which hides the buttons.
+ */
+export type SaveControl = {
+  stateFor: (paper: Paper) => SaveState;
+  errorFor: (paper: Paper) => string | null;
+  onSave: (paper: Paper) => void;
+};
+
 export const RANKING_NOTE =
   "Temporary order based on each source's own ranking. Semantic ranking is " +
   "not added yet.";
@@ -302,7 +314,37 @@ export function HiddenSummary({ hidden }: { hidden: HiddenReport }) {
   );
 }
 
-function ResultCard({ paper }: { paper: Paper }) {
+function SaveButton({
+  paper,
+  save,
+}: {
+  paper: Paper;
+  save: SaveControl;
+}) {
+  const state = save.stateFor(paper);
+  const problem = save.errorFor(paper);
+  const busy = state === "saving";
+  const done = state === "saved";
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-3">
+      <button
+        // Never a submit button: saving must not start a search.
+        type="button"
+        onClick={() => save.onSave(paper)}
+        disabled={busy || done}
+        className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
+      >
+        {busy ? "Saving…" : done ? "Saved" : "Save"}
+      </button>
+      {/* After a failure the button reads "Save" again, so it can be tried
+          once more. */}
+      {problem !== null && <span className="text-sm">{problem}</span>}
+    </div>
+  );
+}
+
+function ResultCard({ paper, save }: { paper: Paper; save?: SaveControl }) {
   const link = safeUrl(paper.url);
   const pdf = safeUrl(paper.pdf_url);
 
@@ -353,15 +395,23 @@ function ResultCard({ paper }: { paper: Paper }) {
       <div className="mt-2">
         <Abstract text={paper.abstract} />
       </div>
+
+      {save !== undefined && <SaveButton paper={paper} save={save} />}
     </li>
   );
 }
 
-export function ResultList({ results }: { results: Paper[] }) {
+export function ResultList({
+  results,
+  save,
+}: {
+  results: Paper[];
+  save?: SaveControl;
+}) {
   return (
     <ul className="flex flex-col gap-3">
       {results.map((paper) => (
-        <ResultCard key={paper.id} paper={paper} />
+        <ResultCard key={paper.id} paper={paper} save={save} />
       ))}
     </ul>
   );

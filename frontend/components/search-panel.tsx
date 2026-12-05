@@ -19,8 +19,16 @@ import {
   ResultList,
   SourceStatusList,
   sourceLabel,
+  type Paper,
+  type SaveControl,
+  type SaveState,
   type SearchReply,
 } from "@/components/search-results";
+import {
+  resolveActiveProject,
+  writeActiveProjectId,
+} from "@/lib/active-project";
+import { samePaper, type PaperLike } from "@/lib/paper-identity";
 
 const MAX_QUERY = 300;
 
@@ -67,11 +75,37 @@ function unreachable(apiBase: string): string {
   return `Could not reach the server at ${apiBase}. Is the backend running?`;
 }
 
+type SaveTarget = { id: string; name: string };
+
+/** Only the parts of a result that decide whether it is the same paper. */
+function asIdentity(paper: {
+  title: string;
+  year: number | null;
+  authors: string[];
+  doi: string | null;
+  arxiv_id: string | null;
+  sources: { source: string; source_id: string }[];
+}): PaperLike {
+  return {
+    title: paper.title,
+    year: paper.year,
+    authors: paper.authors ?? [],
+    doi: paper.doi,
+    arxiv_id: paper.arxiv_id,
+    sources: (paper.sources ?? []).map((entry) => ({
+      source: entry.source,
+      source_id: entry.source_id,
+    })),
+  };
+}
+
 export default function SearchPanel({
   apiBase,
+  userId,
   sessionId,
 }: {
   apiBase: string;
+  userId: string;
   sessionId: string | null;
 }) {
   const { getToken } = useAuth();
@@ -85,6 +119,22 @@ export default function SearchPanel({
 
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [draft, setDraft] = useState<FilterDraft>(() => emptyDraft([]));
+
+  const [projects, setProjects] = useState<SaveTarget[] | null>(null);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [projectReloads, setProjectReloads] = useState(0);
+  const [chosenProject, setChosenProject] = useState<string | null>(null);
+  // Carries the project it belongs to, so it is never read for another.
+  const [saved, setSaved] = useState<{
+    projectId: string;
+    papers: PaperLike[];
+  } | null>(null);
+  // Keyed by project and paper, so switching project shows fresh buttons
+  // without having to clear anything.
+  const [saveStates, setSaveStates] = useState<Record<string, SaveState>>({});
+  const [saveErrors, setSaveErrors] = useState<Record<string, string | null>>(
+    {},
+  );
 
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -267,6 +317,214 @@ export default function SearchPanel({
     void start();
     return () => controller.abort();
   }, [token, loadAccount, syncSources]);
+
+  // ------------------------------------------------------- saving papers
+
+  const fetchProjects = useCallback(
+    async (
+      signal: AbortSignal,
+    ): Promise<{ rows: SaveTarget[] } | { error: string } | null> => {
+      const bearer = await token();
+      if (signal.aborted) return null;
+      if (!bearer) return { error: signInFailed() };
+
+      let response: Response;
+      try {
+        response = await fetch(`${apiBase}/api/v1/projects`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${bearer}` },
+          signal,
+        });
+      } catch (caught) {
+        if (signal.aborted || (caught as Error)?.name === "AbortError") {
+          return null;
+        }
+        return { error: unreachable(apiBase) };
+      }
+
+      if (signal.aborted) return null;
+      if (!response.ok) {
+        return {
+          error:
+            response.status === 401
+              ? signInFailed()
+              : response.status === 503
+                ? serviceDown()
+                : `Could not load your projects (HTTP ${response.status}).`,
+        };
+      }
+
+      try {
+        const rows = (await response.json()) as SaveTarget[];
+        if (signal.aborted) return null;
+        return { rows };
+      } catch {
+        if (signal.aborted) return null;
+        return { error: "The server sent a response we could not read." };
+      }
+    },
+    [apiBase, token],
+  );
+
+  // Searching must work whether or not this succeeds.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function start() {
+      const outcome = await fetchProjects(controller.signal);
+      if (outcome === null || controller.signal.aborted) return;
+      if ("error" in outcome) {
+        setProjectsError(outcome.error);
+        setProjects([]);
+        return;
+      }
+      setProjectsError(null);
+      setProjects(outcome.rows);
+      setChosenProject(
+        resolveActiveProject(
+          userId,
+          outcome.rows.map((row) => row.id),
+        ),
+      );
+    }
+
+    void start();
+    return () => controller.abort();
+  }, [fetchProjects, userId, projectReloads]);
+
+  const fetchSaved = useCallback(
+    async (
+      projectId: string,
+      signal: AbortSignal,
+    ): Promise<PaperLike[] | null> => {
+      const bearer = await token();
+      if (signal.aborted || !bearer) return null;
+
+      try {
+        const response = await fetch(
+          `${apiBase}/api/v1/projects/${projectId}/papers`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${bearer}` },
+            signal,
+          },
+        );
+        if (signal.aborted || !response.ok) return null;
+        const rows = (await response.json()) as PaperLike[];
+        if (signal.aborted) return null;
+        return rows.map(asIdentity);
+      } catch {
+        // The server stays the authority; without this list the buttons
+        // simply all read "Save".
+        return null;
+      }
+    },
+    [apiBase, token],
+  );
+
+  useEffect(() => {
+    if (chosenProject === null) return;
+    const controller = new AbortController();
+    const wanted = chosenProject;
+
+    async function start() {
+      const rows = await fetchSaved(wanted, controller.signal);
+      if (rows === null || controller.signal.aborted) return;
+      // A late reply for a project the reader has left must not mark the
+      // results now on screen.
+      setSaved({ projectId: wanted, papers: rows });
+    }
+
+    void start();
+    return () => controller.abort();
+  }, [fetchSaved, chosenProject]);
+
+  function chooseProject(projectId: string) {
+    setChosenProject(projectId);
+    // Choosing where to save also sets the project the Dashboard opens in.
+    writeActiveProjectId(userId, projectId);
+  }
+
+  function saveKey(projectId: string, paperId: string): string {
+    return `${projectId} ${paperId}`;
+  }
+
+  async function savePaper(paper: Paper) {
+    const projectId = chosenProject;
+    if (projectId === null) return;
+    const key = saveKey(projectId, paper.id);
+
+    setSaveStates((current) => ({ ...current, [key]: "saving" }));
+    setSaveErrors((current) => ({ ...current, [key]: null }));
+
+    const fail = (message: string) => {
+      setSaveStates((current) => ({ ...current, [key]: "error" }));
+      setSaveErrors((current) => ({ ...current, [key]: message }));
+    };
+
+    const bearer = await token();
+    if (!bearer) {
+      fail(signInFailed());
+      return;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(
+        `${apiBase}/api/v1/projects/${projectId}/papers`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${bearer}`,
+            "Content-Type": "application/json",
+          },
+          // The server ignores the result's own id and decides identity.
+          body: JSON.stringify(paper),
+        },
+      );
+    } catch {
+      fail(unreachable(apiBase));
+      return;
+    }
+
+    if (!response.ok) {
+      if (response.status === 409) {
+        let detail: string | null = null;
+        try {
+          const body = (await response.json()) as { detail?: unknown };
+          if (typeof body.detail === "string") detail = body.detail;
+        } catch {
+          detail = null;
+        }
+        fail(detail ?? "This project is full.");
+        return;
+      }
+      fail(
+        response.status === 401
+          ? signInFailed()
+          : response.status === 503
+            ? serviceDown()
+            : response.status === 403
+              ? "Your account is being deleted."
+              : response.status === 404
+                ? "That project could not be found."
+                : response.status === 422
+                  ? "This paper could not be saved."
+                  : `Could not save the paper (HTTP ${response.status}).`,
+      );
+      return;
+    }
+
+    setSaveStates((current) => ({ ...current, [key]: "saved" }));
+    setSaved((current) =>
+      current !== null && current.projectId === projectId
+        ? {
+            projectId,
+            papers: [...current.papers, asIdentity(paper)],
+          }
+        : current,
+    );
+  }
 
   function stopTimer() {
     if (timerRef.current !== null) {
@@ -533,6 +791,30 @@ export default function SearchPanel({
     : false;
   const noResults = reply !== null && reply.results.length === 0;
 
+  // No project means no Save buttons at all.
+  const saveControl: SaveControl | undefined =
+    chosenProject === null
+      ? undefined
+      : {
+          stateFor: (paper: Paper) => {
+            const explicit = saveStates[saveKey(chosenProject, paper.id)];
+            if (explicit !== undefined) return explicit;
+            if (
+              saved !== null &&
+              saved.projectId === chosenProject &&
+              saved.papers.some((row) => samePaper(asIdentity(paper), row))
+            ) {
+              return "saved";
+            }
+            return "idle";
+          },
+          errorFor: (paper: Paper) =>
+            saveErrors[saveKey(chosenProject, paper.id)] ?? null,
+          onSave: (paper: Paper) => {
+            void savePaper(paper);
+          },
+        };
+
   function emptyText(): string {
     if (!answered) {
       return "No source could answer, so there is nothing to show.";
@@ -692,6 +974,57 @@ export default function SearchPanel({
         </p>
       )}
 
+      {/* Where a saved paper goes. Loading this can fail without stopping
+          a search: only the Save buttons depend on it. */}
+      {projectsError !== null && (
+        <div className="flex flex-col gap-2 border border-black p-3">
+          <p>{projectsError}</p>
+          <p className="text-sm">
+            Searching still works; saving needs your project list.
+          </p>
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                setProjectsError(null);
+                setProjects(null);
+                setProjectReloads((count) => count + 1);
+              }}
+              className="border border-black bg-white px-4 py-1"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
+      {projectsError === null && projects !== null && projects.length === 0 && (
+        <p className="border border-black p-3">
+          Create a project on the{" "}
+          <Link href="/" className="underline">
+            Dashboard
+          </Link>{" "}
+          to save papers.
+        </p>
+      )}
+
+      {projectsError === null && projects !== null && projects.length > 0 && (
+        <label className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">Save to</span>
+          <select
+            value={chosenProject ?? ""}
+            onChange={(event) => chooseProject(event.target.value)}
+            className="border border-black bg-white px-2 py-1"
+          >
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
       {reply !== null && phase.kind !== "searching" && (
         <div className="flex flex-col gap-4">
           {/* Names the search these results came from, so results left over
@@ -743,7 +1076,7 @@ export default function SearchPanel({
           {noResults ? (
             <p className="border border-black p-3">{emptyText()}</p>
           ) : (
-            <ResultList results={reply.results} />
+            <ResultList results={reply.results} save={saveControl} />
           )}
         </div>
       )}

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.api.me import get_me
 from app.core.auth import get_current_clerk_user_id
 from app.core.config import PROJECT_ROOT
-from app.db.models import FilterPreset, Project, User
+from app.db.models import FilterPreset, Project, SavedPaper, User
 from app.db.session import get_db
 
 router = APIRouter(prefix="/api/v1/me/exports", tags=["privacy"])
@@ -72,7 +72,10 @@ def _purge_expired() -> None:
 
 
 def _payload(
-    user: User, projects: list[Project], presets: list[FilterPreset]
+    user: User,
+    projects: list[Project],
+    presets: list[FilterPreset],
+    papers: list[SavedPaper],
 ) -> dict:
     """The exported document.
 
@@ -111,7 +114,34 @@ def _payload(
             }
             for preset in presets
         ],
-        "papers": [],
+        "papers": [
+            {
+                "project_id": str(paper.project_id),
+                "title": paper.title,
+                "authors": list(paper.authors or []),
+                "year": paper.year,
+                "venue": paper.venue,
+                "type": paper.type,
+                "language": paper.language,
+                "fields": list(paper.fields or []),
+                "abstract": paper.abstract,
+                "doi": paper.doi,
+                "arxiv_id": paper.arxiv_id,
+                "citation_count": paper.citation_count,
+                "citation_source": paper.citation_source,
+                "open_access": paper.open_access,
+                "pdf_url": paper.pdf_url,
+                "url": paper.url,
+                "kinds": list(paper.kinds or []),
+                "field_tags": list(paper.field_tags or []),
+                "sources": list(paper.sources or []),
+                "status": paper.status,
+                "saved_at": (
+                    paper.created_at.isoformat() if paper.created_at else None
+                ),
+            }
+            for paper in papers
+        ],
         "analyses": [],
         "reports": [],
     }
@@ -171,9 +201,21 @@ def create_export(
         .all()
     )
 
+    # Only this user's saved papers, reached through their own projects.
+    papers = list(
+        db.execute(
+            select(SavedPaper)
+            .join(Project, SavedPaper.project_id == Project.id)
+            .where(Project.user_id == user.id)
+            .order_by(SavedPaper.created_at.desc(), SavedPaper.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+
     export_id = uuid.uuid4()
     path = export_path(user.id, export_id)
-    _write_archive(path, _payload(user, projects, presets))
+    _write_archive(path, _payload(user, projects, presets, papers))
 
     return ExportResponse(id=export_id, expires_at=_expiry(path))
 

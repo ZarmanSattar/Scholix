@@ -33,6 +33,7 @@ export default function SearchPage() {
         <SearchPanel
           key={userId}
           apiBase={API}
+          userId={userId}
           sessionId={sessionId ?? null}
         />
       </div>
