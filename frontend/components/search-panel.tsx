@@ -446,7 +446,7 @@ export default function SearchPanel({
   }
 
   function saveKey(projectId: string, paperId: string): string {
-    return `${projectId} ${paperId}`;
+    return `${projectId}\u0000${paperId}`;
   }
 
   async function savePaper(paper: Paper) {

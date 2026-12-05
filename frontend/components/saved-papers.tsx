@@ -6,7 +6,10 @@ import {
   accessLine,
   authorLine,
   citationLine,
+  fieldLine,
   foundInLinks,
+  kindLine,
+  languageLine,
   safeUrl,
 } from "@/components/search-results";
 
@@ -301,6 +304,16 @@ export default function SavedPapers({
                   {paper.year === null ? "Year unknown" : paper.year}
                   {" · "}
                   {paper.venue ?? "Venue unknown"}
+                </p>
+
+                {/* The same wording as a search result card, from the same
+                    helpers, so "unknown" reads identically on both pages. */}
+                <p className="text-sm">
+                  {kindLine(paper.kinds)}
+                  {" · "}
+                  {fieldLine(paper.field_tags)}
+                  {" · "}
+                  {languageLine(paper.language)}
                 </p>
 
                 <p className="text-sm">
