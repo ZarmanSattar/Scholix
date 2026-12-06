@@ -1,4 +1,4 @@
-"""Saving papers from a search into a project.
+"""Saving papers from a search into a project, and their PDFs.
 
 Nothing is saved without an explicit request (BR-3), and saving the same
 paper twice leaves one entry. Every read and write goes through the
@@ -8,6 +8,9 @@ saved papers (FR-SYS-5).
 Metadata is never invented: a value the sources did not give stays null.
 Over-long text and lists are cut rather than refused, so any real search
 result can be saved.
+
+A PDF is accepted only after it passes the digitally-native checks, and a
+paper becomes ready only once its passages are stored.
 """
 import hashlib
 import unicodedata
@@ -15,16 +18,28 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Response,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.me import get_me
 from app.core.auth import get_current_clerk_user_id
-from app.db.models import Project, SavedPaper
+from app.core.config import settings
+from app.db.models import Job, PaperFile, Project, SavedPaper
 from app.db.session import get_db
+from app.papers import jobs as queue
+from app.papers import passages as passage_store
+from app.papers import pdfcheck, storage
 from app.search.text import (
     author_key,
     clean_arxiv_id,
@@ -41,6 +56,12 @@ router = APIRouter(prefix="/api/v1/projects", tags=["papers"])
 # caller cannot probe for other users' ids.
 PROJECT_NOT_FOUND = "Project not found"
 PAPER_NOT_FOUND = "Saved paper not found"
+PASSAGE_NOT_FOUND = "Passage not found"
+PDF_NOT_FOUND = "No PDF has been uploaded for this paper."
+JOB_ACTIVE = (
+    "This paper is already being worked on. Wait for it to finish, or "
+    "cancel it first."
+)
 
 MAX_PAPERS_PER_PROJECT = 500
 TOO_MANY = (
@@ -73,6 +94,10 @@ MAX_DEDUP_KEY = 180
 YEAR_FLOOR = 1000
 YEAR_CEILING = 2200
 CITATIONS_CEILING = 10_000_000
+
+# Read in pieces, so an over-large upload is refused without being held
+# in memory in full.
+UPLOAD_CHUNK = 1024 * 1024
 
 
 def _plain(value: object, limit: int) -> str | None:
@@ -265,6 +290,33 @@ class SavedPaperOut(BaseModel):
     status: str
     created_at: datetime
 
+    # Added with the summarizer. Older fields above are unchanged.
+    has_pdf: bool = False
+    pages: int | None = None
+    latest_job_state: str | None = None
+
+
+class PassageOut(BaseModel):
+    paper_id: uuid.UUID
+    passage_id: str
+    ordinal: int
+    section: str | None
+    text: str
+    page: int | None
+    coords: list
+    superseded: bool
+
+
+class UploadAccepted(BaseModel):
+    """What came of an upload: the paper, and the work queued for it."""
+
+    paper_id: uuid.UUID
+    paper_hash: str
+    pages: int
+    job_id: uuid.UUID | None
+    job_state: str | None
+    status: str
+
 
 # ---------------------------------------------------------------- identity
 
@@ -385,17 +437,67 @@ def _own_project(
     return project
 
 
+def _own_paper(
+    db: Session, project_id: uuid.UUID, paper_id: uuid.UUID
+) -> SavedPaper:
+    """One paper inside a project the caller already owns."""
+    paper = db.execute(
+        select(SavedPaper).where(
+            SavedPaper.id == paper_id, SavedPaper.project_id == project_id
+        )
+    ).scalar_one_or_none()
+    if paper is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=PAPER_NOT_FOUND
+        )
+    return paper
+
+
+def _decorate(db: Session, rows: list[SavedPaper]) -> list[SavedPaperOut]:
+    """Add the file and job details, read for the whole list at once."""
+    if not rows:
+        return []
+
+    ids = [row.id for row in rows]
+
+    files = {
+        paper_id: pages
+        for paper_id, pages in db.execute(
+            select(PaperFile.paper_id, PaperFile.pages).where(
+                PaperFile.paper_id.in_(ids)
+            )
+        ).all()
+    }
+
+    states: dict[uuid.UUID, str] = {}
+    for paper_id, state in db.execute(
+        select(Job.paper_id, Job.state)
+        .where(Job.paper_id.in_(ids))
+        .order_by(Job.created_at.desc(), Job.id.desc())
+    ).all():
+        states.setdefault(paper_id, state)
+
+    out: list[SavedPaperOut] = []
+    for row in rows:
+        entry = SavedPaperOut.model_validate(row)
+        entry.pages = files.get(row.id)
+        entry.has_pdf = row.id in files
+        entry.latest_job_state = states.get(row.id)
+        out.append(entry)
+    return out
+
+
 @router.get("/{project_id}/papers", response_model=list[SavedPaperOut])
 def list_saved_papers(
     project_id: uuid.UUID,
     clerk_user_id: str = Depends(get_current_clerk_user_id),
     db: Session = Depends(get_db),
-) -> list[SavedPaper]:
+) -> list[SavedPaperOut]:
     """The papers saved in one of the caller's projects, newest first."""
     user = get_me(clerk_user_id=clerk_user_id, db=db)
     project = _own_project(db, user.id, project_id)
 
-    return list(
+    rows = list(
         db.execute(
             select(SavedPaper)
             .where(SavedPaper.project_id == project.id)
@@ -404,6 +506,7 @@ def list_saved_papers(
         .scalars()
         .all()
     )
+    return _decorate(db, rows)
 
 
 @router.post(
@@ -483,7 +586,10 @@ def remove_saved_paper(
     clerk_user_id: str = Depends(get_current_clerk_user_id),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Remove one saved paper from one of the caller's projects."""
+    """Remove one saved paper from one of the caller's projects.
+
+    The stored PDF goes with it; the database rows cascade.
+    """
     user = get_me(clerk_user_id=clerk_user_id, db=db)
     project = _own_project(db, user.id, project_id)
 
@@ -500,4 +606,200 @@ def remove_saved_paper(
             status_code=status.HTTP_404_NOT_FOUND, detail=PAPER_NOT_FOUND
         )
 
+    # Nothing of this paper should be left on disk either.
+    storage.delete_pdf(user.id, project.id, paper_id)
+
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------- the PDF
+
+
+async def _read_upload(upload: UploadFile, limit_bytes: int) -> bytes:
+    """Read an upload, stopping one byte past the limit."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        piece = await upload.read(UPLOAD_CHUNK)
+        if not piece:
+            break
+        total += len(piece)
+        chunks.append(piece)
+        if total > limit_bytes:
+            break
+    return b"".join(chunks)
+
+
+@router.post(
+    "/{project_id}/papers/{paper_id}/pdf",
+    response_model=UploadAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def upload_pdf(
+    project_id: uuid.UUID,
+    paper_id: uuid.UUID,
+    response: Response,
+    file: UploadFile = File(...),
+    clerk_user_id: str = Depends(get_current_clerk_user_id),
+    db: Session = Depends(get_db),
+) -> UploadAccepted:
+    """Attach a PDF to a saved paper and queue it for parsing.
+
+    The name the browser sent is ignored. Uploading the same file again
+    changes nothing and never produces a second set of results.
+    """
+    user = get_me(clerk_user_id=clerk_user_id, db=db)
+    project = _own_project(db, user.id, project_id)
+    paper = _own_paper(db, project.id, paper_id)
+
+    limit = int(settings.max_pdf_mb) * 1024 * 1024
+    data = await _read_upload(file, limit)
+
+    verdict = pdfcheck.inspect(data)
+    if not verdict.ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"reason": verdict.reason, "message": verdict.message},
+        )
+
+    busy = queue.active_job(db, paper.id)
+    if busy is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=JOB_ACTIVE
+        )
+
+    digest = passage_store.file_hash(data)
+    record = db.execute(
+        select(PaperFile).where(PaperFile.paper_id == paper.id)
+    ).scalar_one_or_none()
+
+    if (
+        record is not None
+        and record.paper_hash == digest
+        and paper.status == "ready"
+    ):
+        # The very same file, already read. Nothing to redo.
+        latest = queue.latest_job(db, paper.id)
+        response.status_code = status.HTTP_200_OK
+        return UploadAccepted(
+            paper_id=paper.id,
+            paper_hash=digest,
+            pages=record.pages,
+            job_id=latest.id if latest else None,
+            job_state=latest.state if latest else None,
+            status=paper.status,
+        )
+
+    storage.write_pdf(user.id, project.id, paper.id, data)
+
+    if record is None:
+        record = PaperFile(
+            paper_id=paper.id,
+            paper_hash=digest,
+            byte_size=len(data),
+            pages=verdict.pages,
+            parser_version=None,
+        )
+        db.add(record)
+    else:
+        db.execute(
+            update(PaperFile)
+            .where(PaperFile.paper_id == paper.id)
+            .values(
+                paper_hash=digest,
+                byte_size=len(data),
+                pages=verdict.pages,
+                # A different file needs reading again.
+                parser_version=(
+                    record.parser_version if record.paper_hash == digest
+                    else None
+                ),
+            )
+        )
+
+    # Accepted, not yet readable: only the parse may call it ready.
+    db.execute(
+        update(SavedPaper)
+        .where(SavedPaper.id == paper.id)
+        .values(status="pending")
+    )
+    db.commit()
+
+    job = queue.enqueue(
+        db, user.id, project.id, paper.id, queue.PARSE
+    )
+
+    return UploadAccepted(
+        paper_id=paper.id,
+        paper_hash=digest,
+        pages=verdict.pages,
+        job_id=job.id,
+        job_state=job.state,
+        status="pending",
+    )
+
+
+@router.get("/{project_id}/papers/{paper_id}/pdf")
+def download_pdf(
+    project_id: uuid.UUID,
+    paper_id: uuid.UUID,
+    clerk_user_id: str = Depends(get_current_clerk_user_id),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Send back the caller's own stored PDF."""
+    user = get_me(clerk_user_id=clerk_user_id, db=db)
+    project = _own_project(db, user.id, project_id)
+    paper = _own_paper(db, project.id, paper_id)
+
+    data = storage.read_pdf(user.id, project.id, paper.id)
+    if data is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=PDF_NOT_FOUND
+        )
+
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="paper-{paper.id}.pdf"'
+            ),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get(
+    "/{project_id}/papers/{paper_id}/passages/{passage_id}",
+    response_model=PassageOut,
+)
+def read_passage(
+    project_id: uuid.UUID,
+    paper_id: uuid.UUID,
+    passage_id: str,
+    clerk_user_id: str = Depends(get_current_clerk_user_id),
+    db: Session = Depends(get_db),
+) -> PassageOut:
+    """One source passage, so a reader can check a summary against it."""
+    user = get_me(clerk_user_id=clerk_user_id, db=db)
+    project = _own_project(db, user.id, project_id)
+    paper = _own_paper(db, project.id, paper_id)
+
+    row = passage_store.find(db, paper.id, passage_id)
+    if row is None:
+        # A passage of another paper is reported exactly like one that
+        # does not exist.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=PASSAGE_NOT_FOUND
+        )
+
+    return PassageOut(
+        paper_id=row.paper_id,
+        passage_id=row.passage_id,
+        ordinal=row.ordinal,
+        section=row.section,
+        text=row.text,
+        page=row.page,
+        coords=list(row.coords or []),
+        superseded=bool(row.superseded),
+    )

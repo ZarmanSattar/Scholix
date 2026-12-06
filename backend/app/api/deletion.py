@@ -17,6 +17,7 @@ from app.core.auth import get_current_clerk_user_id
 from app.core.config import settings
 from app.db.models import DeletionRequest, User
 from app.db.session import get_db
+from app.papers import storage, summary_keys
 from app.search import service as search_service
 
 router = APIRouter(prefix="/api/v1/me", tags=["privacy"])
@@ -55,11 +56,15 @@ class DeletionStatus(BaseModel):
 def purge_files(user_id) -> None:
     """Remove every stored file belonging to one user.
 
-    EXPORT_ROOT is read at call time so a rebound root is honoured.
+    Both roots are read at call time, so a rebound root is honoured: the
+    export folder and the uploaded PDFs.
     """
     folder = exports.EXPORT_ROOT / "users" / str(user_id)
     if folder.exists():
         shutil.rmtree(folder)
+
+    # Their uploaded papers go too.
+    storage.delete_user_folder(user_id)
 
 
 def purge_records(db: Session, clerk_user_id: str) -> None:
@@ -77,6 +82,10 @@ def purge_records(db: Session, clerk_user_id: str) -> None:
         # A collection that was never created means there is nothing of
         # theirs to remove, which counts as done.
         vectors.delete_user(str(owner))
+        # Their cached summaries go while their id is still known. A cache
+        # that cannot be reached fails this step for retry, rather than
+        # leaving summaries behind with no row to find them by.
+        summary_keys.delete_user_keys(str(owner))
 
     db.execute(delete(User).where(User.clerk_user_id == clerk_user_id))
     db.commit()

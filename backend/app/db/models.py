@@ -186,3 +186,201 @@ class SavedPaper(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+JOB_KINDS = ("parse", "summarize")
+JOB_STATES = ("queued", "running", "completed", "failed", "cancelled")
+SUMMARY_LEVELS = ("tldr", "overview", "structured")
+SUMMARY_MODES = ("full_text", "abstract_only")
+
+
+class PaperFile(Base):
+    """The uploaded PDF for one saved paper.
+
+    One row per saved paper. The bytes live on disk; this row records what
+    was accepted and what the parser made of it.
+    """
+
+    __tablename__ = "paper_files"
+    __table_args__ = (
+        UniqueConstraint("paper_id", name="uq_paper_files_paper"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    paper_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("saved_papers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    paper_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    pages: Mapped[int] = mapped_column(Integer, nullable=False)
+    parser_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Passage(Base):
+    """One parsed sentence group, kept so an anchor always resolves.
+
+    Re-parsing marks the old rows superseded instead of deleting them, so
+    a summary written against an earlier parse still opens its sources.
+    """
+
+    __tablename__ = "passages"
+    __table_args__ = (
+        UniqueConstraint(
+            "paper_id", "passage_id", name="uq_passages_paper_passage"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    paper_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("saved_papers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    passage_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    section: Mapped[str | None] = mapped_column(Text, nullable=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    coords: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    text_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    paper_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    parser_version: Mapped[str] = mapped_column(String(50), nullable=False)
+    superseded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Summary(Base):
+    """A validated summary, kept so a cache loss removes nothing."""
+
+    __tablename__ = "summaries"
+    __table_args__ = (
+        CheckConstraint(
+            "level IN ('tldr', 'overview', 'structured')",
+            name="ck_summaries_level",
+        ),
+        CheckConstraint(
+            "mode IN ('full_text', 'abstract_only')",
+            name="ck_summaries_mode",
+        ),
+        UniqueConstraint(
+            "paper_id",
+            "level",
+            "paper_hash",
+            "provider_model",
+            "prompt_version",
+            "parser_version",
+            name="uq_summaries_identity",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    paper_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("saved_papers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    level: Mapped[str] = mapped_column(String(20), nullable=False)
+    mode: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    summary_text: Mapped[str] = mapped_column(Text, nullable=False)
+    problem: Mapped[str | None] = mapped_column(Text, nullable=True)
+    methodology: Mapped[str | None] = mapped_column(Text, nullable=True)
+    results: Mapped[str | None] = mapped_column(Text, nullable=True)
+    limitations: Mapped[str | None] = mapped_column(Text, nullable=True)
+    incomplete_fields: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+    source_anchors: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+
+    provider: Mapped[str] = mapped_column(String(30), nullable=False)
+    model: Mapped[str] = mapped_column(String(120), nullable=False)
+    # provider and model together, as used in the cache key.
+    provider_model: Mapped[str] = mapped_column(String(160), nullable=False)
+    prompt_version: Mapped[str] = mapped_column(String(30), nullable=False)
+    parser_version: Mapped[str] = mapped_column(String(50), nullable=False)
+    paper_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Job(Base):
+    """One unit of background work for one paper."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('parse', 'summarize')", name="ck_jobs_kind"
+        ),
+        CheckConstraint(
+            "state IN ('queued', 'running', 'completed', 'failed', "
+            "'cancelled')",
+            name="ck_jobs_state",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    paper_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("saved_papers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    level: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    state: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="queued", server_default="queued"
+    )
+    error_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retryable: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

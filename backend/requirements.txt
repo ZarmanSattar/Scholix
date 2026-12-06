@@ -7,3 +7,7 @@ pydantic-settings==2.16.4
 pyjwt[crypto]==2.15.1
 # pinned because 1.46.0 caused HTTP 500 with fastapi 0.165.1
 opentelemetry-api==1.45.3
+# Module 4: PDF upload, PDF inspection and the summary cache.
+python-multipart==0.0.34
+pypdf==7.2.0
+redis==8.2.0

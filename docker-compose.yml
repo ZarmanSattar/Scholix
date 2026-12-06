@@ -49,6 +49,21 @@ services:
       - qdrant_data:/qdrant/storage
     mem_limit: 1g
 
+  # PDF parsing for the summarizer. Under the "parse" profile, so it does
+  # not start with the rest. Start it on demand with:
+  #   docker compose --profile parse up -d grobid
+  grobid:
+    image: lfoppiano/grobid:0.8.0
+    container_name: scholix-grobid
+    profiles: ["parse"]
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:8070:8070"
+    ulimits:
+      core: 0
+    mem_limit: 3g
+
 volumes:
   postgres_data:
   redis_data:

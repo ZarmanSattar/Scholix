@@ -40,5 +40,25 @@ class Settings(BaseSettings):
     decompose_budget_seconds: float = 2.0
     embed_text_chars: int = 300
 
+    # ------------------------------------------------ Module 4: summarizer
+
+    # GROBID runs on this computer, started on demand with the "parse"
+    # compose profile.
+    grobid_url: str = "http://127.0.0.1:8070"
+
+    # Where uploaded PDFs live, outside the database.
+    paper_root: Path = PROJECT_ROOT / "backend" / "var" / "papers"
+
+    # "local" keeps everything on this computer. "groq" is a manual,
+    # clearly labelled backup and is never chosen automatically.
+    summary_provider: str = "local"
+    groq_api_key: SecretStr = SecretStr("")
+    # No default on purpose: the backup refuses to run unless a model is
+    # named explicitly.
+    groq_model: str = ""
+
+    max_pdf_mb: int = 50
+    max_pdf_pages: int = 100
+
 
 settings = Settings()
