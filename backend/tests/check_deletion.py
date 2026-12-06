@@ -33,6 +33,9 @@ settings.database_url = make_url(REAL_URL).set(database=TEMP_DB).render_as_strin
 
 results = []
 
+# What to put back when the check ends, whether or not it finished.
+restore_after = []
+
 
 def check(name, ok):
     results.append(bool(ok))
@@ -44,6 +47,7 @@ def run():
 
     from fastapi import HTTPException
 
+    from app.ai import vectors as fake_vectors
     from app.api import deletion, exports
     from app.api.me import PreferencesUpdate, get_me, update_me
     from app.api.projects import ProjectCreate, create_project, list_projects
@@ -66,6 +70,33 @@ def run():
 
     deletion.delete_clerk_user = fake_clerk
     A, B, C = "test_del_a", "test_del_b", "test_del_c"
+    D = "test_del_d"
+
+    # Account deletion clears the user's vectors first. These checks are
+    # about the database, so the vector store is stood in for and no real
+    # Qdrant is ever contacted, running or not.
+    removed_vectors = []
+
+    def record_vectors(user_id):
+        """Note the id asked for, and whether the row was still there.
+
+        The row still existing at this moment is what proves the vectors
+        are cleared before the user is removed.
+        """
+        with session.SessionLocal() as probe:
+            still_there = probe.scalar(
+                select(User.id).where(User.id == uuid.UUID(str(user_id)))
+            ) is not None
+        removed_vectors.append((str(user_id), still_there))
+
+    def broken_vectors(user_id):
+        raise RuntimeError("simulated vector store failure")
+
+    real_delete_user = fake_vectors.delete_user
+    fake_vectors.delete_user = record_vectors
+    restore_after.append(
+        lambda: setattr(fake_vectors, "delete_user", real_delete_user)
+    )
 
     def with_db(function, **kwargs):
         with session.SessionLocal() as db:
@@ -161,6 +192,8 @@ def run():
     check("sign-in removal failure is reported", third == {
         "state": "failed", "steps": steps("done", "done", "failed")})
     check("records and projects are gone", not has_user(A) and project_count(a_id) == 0)
+    check("the vector store was cleared for this user, before the row went",
+          removed_vectors == [(str(a_id), True)])
     check("account cannot be recreated meanwhile",
           status_of(lambda: with_db(get_me, clerk_user_id=A)) == 403 and not has_user(A))
 
@@ -177,6 +210,21 @@ def run():
     c_id, c_file = setup(C)
     check("normal deletion completes in one go", delete(C) == done
           and not has_user(C) and not c_file.exists() and clerk_calls == [A, C])
+
+    # A vector store that cannot be reached must stop the records step, so
+    # vectors are never left behind with no row to find them by.
+    d_id, d_file = setup(D)
+    fake_vectors.delete_user = broken_vectors
+    vector_failure = delete(D)
+    fake_vectors.delete_user = record_vectors
+    check("a vector store failure fails the records step", vector_failure == {
+        "state": "failed", "steps": steps("done", "failed", "pending")})
+    check("nothing was removed when the vector store failed",
+          has_user(D) and project_count(d_id) == 1)
+    check("retrying after the vector store recovers completes",
+          delete(D) == done and not has_user(D) and project_count(d_id) == 0)
+    check("the retry cleared that user's vectors",
+          removed_vectors[-1] == (str(d_id), True))
 
     with session.SessionLocal() as db:
         db.get(DeletionRequest, A).completed_at = (
@@ -265,6 +313,9 @@ try:
             run()
         finally:
             export_module.EXPORT_ROOT = real_root
+            # Put the real vector store function back, however this ended.
+            for undo in restore_after:
+                undo()
             if "app.db.session" in sys.modules:
                 sys.modules["app.db.session"].engine.dispose()
 finally:
