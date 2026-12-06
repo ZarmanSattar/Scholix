@@ -37,6 +37,9 @@ class SearchRequest(BaseModel):
 
     query: Annotated[str, StringConstraints(min_length=1, max_length=MAX_QUERY)]
     filters: SearchFilters | None = None
+    # Off unless the browser asks: nothing reaches the local model by
+    # default.
+    decompose: bool = False
 
     @field_validator("query", mode="before")
     @classmethod
@@ -87,4 +90,10 @@ def search_papers(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=NONE_CHOSEN
             )
 
-    return service.run_search(clerk_user_id, payload.query, enabled, filters)
+    return service.run_search(
+        clerk_user_id,
+        payload.query,
+        enabled,
+        filters,
+        decompose_query=payload.decompose,
+    )

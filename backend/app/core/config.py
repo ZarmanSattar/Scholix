@@ -31,5 +31,14 @@ class Settings(BaseSettings):
     openalex_api_key: SecretStr = SecretStr("")
     semantic_scholar_api_key: SecretStr = SecretStr("")
 
+    # Local models only. The SRS default is the 7B instruct build; a
+    # smaller one can be put in QWEN_MODEL for a modest machine.
+    ollama_url: str = "http://127.0.0.1:11434"
+    qwen_model: str = "qwen2.5:7b-instruct-q4_K_M"
+    qwen_num_ctx: int = 8192
+    embed_model: str = "bge-m3"
+    decompose_budget_seconds: float = 2.0
+    embed_text_chars: int = 300
+
 
 settings = Settings()

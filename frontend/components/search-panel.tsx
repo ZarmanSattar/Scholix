@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import Link from "next/link";
 import { useAuth } from "@clerk/nextjs";
 import { SOURCES } from "@/components/preferences-form";
@@ -15,11 +22,13 @@ import SearchFilters, {
 } from "@/components/search-filters";
 import {
   HiddenSummary,
-  RANKING_NOTE,
+  RELEVANCE_NOTE,
   ResultList,
+  SOURCE_ORDER_NOTE,
   SourceStatusList,
   sourceLabel,
   type Paper,
+  type RelevanceInfo,
   type SaveControl,
   type SaveState,
   type SearchReply,
@@ -29,6 +38,14 @@ import {
   writeActiveProjectId,
 } from "@/lib/active-project";
 import { samePaper, type PaperLike } from "@/lib/paper-identity";
+import {
+  matchSuggestions,
+  readDecompose,
+  readHistory,
+  rememberSearch,
+  setDecompose,
+  subscribeDecompose,
+} from "@/lib/search-prefs";
 
 const MAX_QUERY = 300;
 
@@ -49,7 +66,16 @@ type Account =
 
 type Phase =
   | { kind: "idle" }
-  | { kind: "confirm"; query: string; sources: string[]; filters: Filters }
+  | {
+      kind: "confirm";
+      query: string;
+      sources: string[];
+      filters: Filters;
+      // The enabled sources that would also receive related queries, and
+      // everything this agreement would cover.
+      related: string[];
+      consent: string[];
+    }
   | { kind: "searching" }
   | { kind: "done" };
 
@@ -74,6 +100,50 @@ function serviceDown(): string {
 function unreachable(apiBase: string): string {
   return `Could not reach the server at ${apiBase}. Is the backend running?`;
 }
+
+/** Marks that the reader agreed with related queries switched on. */
+const DECOMPOSE_CONSENT = "decompose";
+
+/** How long to wait after typing stops before offering suggestions. */
+const SUGGEST_DELAY_MS = 300;
+const MAX_SUGGESTIONS = 5;
+
+const REASON_WORDS: Record<string, string> = {
+  model_loading: "the query model was still loading",
+  too_slow: "the query model took too long",
+  unavailable: "the query model was not available",
+  busy: "the query model was busy with another search",
+};
+
+/**
+ * Shown when the ranking request itself failed.
+ *
+ * It never carries the status code, the address or anything from the
+ * reply: there is nothing in those a reader can act on.
+ */
+const RANK_FAILED = "Relevance order could not be prepared right now.";
+
+type RankRow = {
+  id: string;
+  score: number | null;
+  missing_abstract: boolean;
+};
+
+// The same shape the server answers with.
+type RankState =
+  | { state: "idle" }
+  | { state: "working"; done: number; total: number }
+  | { state: "ready"; order: RankRow[] }
+  | { state: "unavailable"; message: string };
+
+/** The only sources the model's related queries are sent to. */
+const RELATED_TARGETS = ["openalex", "crossref"] as const;
+
+type ModelState = {
+  state: string;
+  model: string;
+  load_seconds: number | null;
+};
 
 type SaveTarget = { id: string; name: string };
 
@@ -136,6 +206,31 @@ export default function SearchPanel({
     {},
   );
 
+  // The remembered choice, read through a store so the server renders the
+  // default and the browser swaps in the saved one.
+  const decomposeOn = useSyncExternalStore(
+    subscribeDecompose,
+    () => readDecompose(userId),
+    () => true,
+  );
+
+  const [modelState, setModelState] = useState<ModelState | null>(null);
+
+  // Ranking and the sort choice are both stamped with the search they
+  // belong to, so a late reply or an old click can never reorder new
+  // results.
+  const [ranked, setRanked] = useState<{ sig: string; state: RankState } | null>(
+    null,
+  );
+  const [sortedFor, setSortedFor] = useState<string | null>(null);
+  const [rankReloads, setRankReloads] = useState(0);
+
+  const [terms, setTerms] = useState<string[]>([]);
+  const [history, setHistory] = useState<string[]>([]);
+  const [typedPause, setTypedPause] = useState("");
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [highlighted, setHighlighted] = useState(-1);
+
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<number | null>(null);
   // The agreement box, so it can be brought into view and focused.
@@ -162,6 +257,13 @@ export default function SearchPanel({
   const enabledRef = useRef<string[]>([]);
   const beginRef = useRef<(text: string, filters: Filters) => void>(() => {});
 
+  const suggestTimerRef = useRef<number | null>(null);
+  const rankAbortRef = useRef<AbortController | null>(null);
+  const rankRunRef = useRef(0);
+  // The reply the background ranking is working on.
+  const replyRef = useRef<SearchReply | null>(null);
+  const lastQueryRef = useRef<string | null>(null);
+
   useEffect(() => {
     const aborts = abortRef;
     const timers = timerRef;
@@ -176,6 +278,19 @@ export default function SearchPanel({
       if (autos.current !== null) window.clearTimeout(autos.current);
       autos.current = null;
       runs.current += 1;
+    };
+  }, []);
+
+  // Leaving the page stops the background ranking and the typing pause.
+  useEffect(() => {
+    const ranks = rankAbortRef;
+    const runs = rankRunRef;
+    const timers = suggestTimerRef;
+    return () => {
+      ranks.current?.abort();
+      runs.current += 1;
+      if (timers.current !== null) window.clearTimeout(timers.current);
+      timers.current = null;
     };
   }, []);
 
@@ -526,6 +641,185 @@ export default function SearchPanel({
     );
   }
 
+  // ------------------------------------------- the local query model
+
+  // Warming the model runs on its own and holds nothing up.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function start() {
+      const bearer = await token();
+      if (controller.signal.aborted || !bearer) return;
+      try {
+        const response = await fetch(`${apiBase}/api/v1/ai/warm-up`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${bearer}` },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || !response.ok) return;
+        const body = (await response.json()) as ModelState;
+        if (controller.signal.aborted) return;
+        setModelState(body);
+      } catch {
+        // The page is fully usable without it, so nothing is shown.
+      }
+    }
+
+    void start();
+    return () => controller.abort();
+  }, [apiBase, token]);
+
+  // ------------------------------------------------------- suggestions
+
+  const savedCount = saved?.papers.length ?? 0;
+
+  // Fetched once per project, and again after a save. The typed text is
+  // never sent: the filtering happens in the browser.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function start() {
+      const bearer = await token();
+      if (controller.signal.aborted || !bearer) return;
+      try {
+        const response = await fetch(`${apiBase}/api/v1/suggestions`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${bearer}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ project_id: chosenProject }),
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || !response.ok) return;
+        const body = (await response.json()) as { terms?: unknown };
+        if (controller.signal.aborted) return;
+        setTerms(
+          Array.isArray(body.terms)
+            ? body.terms.filter(
+                (term): term is string => typeof term === "string",
+              )
+            : [],
+        );
+      } catch {
+        // Any failure simply means no suggestions.
+      }
+    }
+
+    void start();
+    return () => controller.abort();
+  }, [apiBase, token, chosenProject, savedCount]);
+
+  // Nothing is offered until typing pauses.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      suggestTimerRef.current = null;
+      setTypedPause(query);
+      setHistory(readHistory(sessionId));
+    }, SUGGEST_DELAY_MS);
+
+    suggestTimerRef.current = timer;
+    return () => window.clearTimeout(timer);
+  }, [query, sessionId]);
+
+  // ---------------------------------------------------------- ranking
+
+  const rankSignature = useMemo(() => {
+    if (reply === null || lastQuery === null) return "";
+    return `${lastQuery}\u0000${reply.results
+      .map((paper) => paper.id)
+      .join("\u0001")}`;
+  }, [reply, lastQuery]);
+
+  // Latest values for the ranking driver, which must not restart when
+  // one of them changes.
+  useEffect(() => {
+    replyRef.current = reply;
+    lastQueryRef.current = lastQuery;
+  });
+
+  // Results are shown straight away; this prepares the relevance order
+  // behind them and never reorders anything on its own.
+  useEffect(() => {
+    if (rankSignature === "") return;
+
+    rankAbortRef.current?.abort();
+    const controller = new AbortController();
+    rankAbortRef.current = controller;
+    const run = rankRunRef.current + 1;
+    rankRunRef.current = run;
+    const signature = rankSignature;
+
+    const stale = () =>
+      controller.signal.aborted || rankRunRef.current !== run;
+
+    /** Treated exactly like the server's own "unavailable" answer. */
+    const giveUp = (message: string) => {
+      if (stale()) return;
+      setRanked({ sig: signature, state: { state: "unavailable", message } });
+    };
+
+    async function drive() {
+      for (let round = 0; round < 200; round += 1) {
+        const current = replyRef.current;
+        const text = lastQueryRef.current;
+        if (current === null || text === null) return;
+
+        const bearer = await token();
+        if (stale()) return;
+        if (!bearer) {
+          giveUp(signInFailed());
+          return;
+        }
+
+        let outcome: RankState;
+        try {
+          const response = await fetch(`${apiBase}/api/v1/search/rank`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${bearer}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              query: text,
+              papers: current.results.slice(0, 400).map((paper) => ({
+                id: paper.id,
+                title: paper.title,
+                abstract: paper.abstract,
+                venue: paper.venue,
+                year: paper.year,
+              })),
+            }),
+            signal: controller.signal,
+          });
+          // A newer search, or leaving the page, stays silent.
+          if (stale()) return;
+          if (!response.ok) {
+            giveUp(
+              response.status === 401 ? signInFailed() : RANK_FAILED,
+            );
+            return;
+          }
+          outcome = (await response.json()) as RankState;
+        } catch (caught) {
+          // An abort is not a failure worth reporting.
+          if (stale() || (caught as Error)?.name === "AbortError") return;
+          // Covers both an unreachable server and a reply that could not
+          // be read. The order on screen is left exactly as it is.
+          giveUp(RANK_FAILED);
+          return;
+        }
+
+        if (stale()) return;
+        setRanked({ sig: signature, state: outcome });
+        if (outcome.state !== "working") return;
+      }
+    }
+
+    void drive();
+    return () => controller.abort();
+  }, [rankSignature, apiBase, token, rankReloads]);
+
   function stopTimer() {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
@@ -577,8 +871,13 @@ export default function SearchPanel({
   ) {
     const gone = () => runRef.current !== run || signal.aborted;
 
-    const body: { query: string; filters?: Filters } = { query: text };
+    const body: {
+      query: string;
+      filters?: Filters;
+      decompose?: boolean;
+    } = { query: text };
     if (countFilters(filters) > 0) body.filters = filters;
+    if (decomposeOn) body.decompose = true;
     // Remember what was sent, so an unchanged filter set sends nothing.
     sentFiltersRef.current = JSON.stringify(body.filters ?? {});
 
@@ -641,6 +940,8 @@ export default function SearchPanel({
       setReply(loaded);
       setLastQuery(text);
       setPhase({ kind: "done" });
+      // A finished search is worth offering back in this tab.
+      setHistory(rememberSearch(sessionId, text));
     } catch {
       if (gone()) return;
       setPhase({ kind: "idle" });
@@ -685,8 +986,20 @@ export default function SearchPanel({
         return;
       }
 
+      const related = RELATED_TARGETS.filter((name) =>
+        outcome.enabled.includes(name),
+      );
+      const withRelated = decomposeOn && related.length > 0;
+
+      // Switching related queries on after agreeing without them is a
+      // new thing to disclose, so it is part of what was agreed.
+      const consent = [
+        ...outcome.enabled,
+        ...(withRelated ? [DECOMPOSE_CONSENT] : []),
+      ];
+
       const agreed = readAgreed();
-      const unseen = outcome.enabled.filter((name) => !agreed.includes(name));
+      const unseen = consent.filter((name) => !agreed.includes(name));
       if (unseen.length > 0) {
         // Ask first: nothing reaches the search endpoint yet.
         setPhase({
@@ -694,6 +1007,8 @@ export default function SearchPanel({
           query: text,
           sources: outcome.enabled,
           filters,
+          related: withRelated ? [...related] : [],
+          consent,
         });
         return;
       }
@@ -763,7 +1078,7 @@ export default function SearchPanel({
 
   function agree() {
     if (phase.kind !== "confirm") return;
-    const merged = Array.from(new Set([...readAgreed(), ...phase.sources]));
+    const merged = Array.from(new Set([...readAgreed(), ...phase.consent]));
     writeAgreed(merged);
     void begin(phase.query, phase.filters);
   }
@@ -790,6 +1105,71 @@ export default function SearchPanel({
     ? reply.sources.some((entry) => entry.status === "ok")
     : false;
   const noResults = reply !== null && reply.results.length === 0;
+
+  // Both are stamped with the search they belong to, so an old reply or
+  // an old click never applies to new results.
+  const rankState: RankState = useMemo(
+    () =>
+      ranked !== null && ranked.sig === rankSignature
+        ? ranked.state
+        : { state: "idle" },
+    [ranked, rankSignature],
+  );
+  const sorted = rankSignature !== "" && sortedFor === rankSignature;
+
+  const relevance = useMemo(() => {
+    if (rankState.state !== "ready") return undefined;
+    const map = new Map<string, RelevanceInfo>();
+    rankState.order.forEach((row, index) => {
+      map.set(row.id, {
+        rank: index + 1,
+        missingAbstract: row.missing_abstract,
+      });
+    });
+    return map;
+  }, [rankState]);
+
+  const shownResults = useMemo(() => {
+    if (reply === null) return [];
+    if (!sorted || rankState.state !== "ready") return reply.results;
+
+    const byId = new Map(reply.results.map((paper) => [paper.id, paper]));
+    const ordered: Paper[] = [];
+    for (const row of rankState.order) {
+      const paper = byId.get(row.id);
+      if (paper !== undefined) ordered.push(paper);
+    }
+    // Anything the ranking did not mention keeps its place at the end.
+    const placed = new Set(ordered.map((paper) => paper.id));
+    return [
+      ...ordered,
+      ...reply.results.filter((paper) => !placed.has(paper.id)),
+    ];
+  }, [reply, sorted, rankState]);
+
+  const relatedEnabled = RELATED_TARGETS.filter((name) =>
+    enabled.includes(name),
+  );
+  const relatedActive = decomposeOn && relatedEnabled.length > 0;
+
+  const options = suggestOpen
+    ? matchSuggestions(typedPause, terms, history, MAX_SUGGESTIONS)
+    : [];
+
+  function closeSuggestions() {
+    setSuggestOpen(false);
+    setHighlighted(-1);
+  }
+
+  /** Fill the box with a suggestion and search for it as usual. */
+  function chooseSuggestion(text: string) {
+    closeSuggestions();
+    setQuery(text);
+    stopAutoTimer();
+    if (checked.filters === null) return;
+    submittedRef.current = text;
+    void begin(text, checked.filters);
+  }
 
   // No project means no Save buttons at all.
   const saveControl: SaveControl | undefined =
@@ -863,9 +1243,79 @@ export default function SearchPanel({
             type="text"
             value={query}
             maxLength={MAX_QUERY}
-            onChange={(event) => setQuery(event.target.value)}
+            autoComplete="off"
+            role="combobox"
+            aria-expanded={options.length > 0}
+            aria-controls="scholix-suggestions"
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setSuggestOpen(true);
+              setHighlighted(-1);
+            }}
+            onBlur={() => closeSuggestions()}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                closeSuggestions();
+                return;
+              }
+              if (options.length === 0) return;
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setHighlighted((current) =>
+                  current + 1 >= options.length ? 0 : current + 1,
+                );
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setHighlighted((current) =>
+                  current <= 0 ? options.length - 1 : current - 1,
+                );
+              } else if (event.key === "Enter" && highlighted >= 0) {
+                // Choosing a suggestion searches for it instead of
+                // submitting what is in the box.
+                event.preventDefault();
+                chooseSuggestion(options[highlighted]);
+              }
+            }}
             className="border border-black bg-white px-2 py-1"
           />
+        </label>
+
+        {options.length > 0 && (
+          <ul
+            id="scholix-suggestions"
+            role="listbox"
+            className="flex flex-col border border-black"
+          >
+            {options.map((option, index) => (
+              <li key={option} role="presentation">
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={index === highlighted}
+                  // The input's blur would fire first and close the list.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => chooseSuggestion(option)}
+                  className={
+                    index === highlighted
+                      ? "w-full bg-black px-2 py-1 text-left text-white"
+                      : "w-full bg-white px-2 py-1 text-left"
+                  }
+                >
+                  {option}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={decomposeOn}
+            onChange={(event) => setDecompose(userId, event.target.checked)}
+            className="accent-black"
+          />
+          <span>Break my query into subqueries</span>
         </label>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -893,6 +1343,27 @@ export default function SearchPanel({
         {enabled.length > 0 && (
           <p className="text-sm">
             Your search text is sent to: {listNames(enabled)}.
+            {relatedActive && (
+              <>
+                {" "}
+                With subqueries on, up to three related queries written by a
+                model on this computer are also sent to{" "}
+                {listNames(relatedEnabled)}.
+              </>
+            )}
+          </p>
+        )}
+
+        {modelState !== null && (
+          <p className="text-sm">
+            Query model:{" "}
+            {modelState.state === "ready"
+              ? "ready"
+              : modelState.state === "unavailable"
+                ? "not available, so searches use your original query only"
+                : modelState.state}
+            {modelState.load_seconds !== null &&
+              ` · first load took ${modelState.load_seconds.toFixed(1)}s`}
           </p>
         )}
       </form>
@@ -916,6 +1387,14 @@ export default function SearchPanel({
             {listNames(phase.sources)}. Those services receive the words you
             typed and will see that a request came from you.
           </p>
+          {phase.related.length > 0 && (
+            <p>
+              Because subqueries are switched on, up to three related queries
+              written by a model on this computer will also be sent to{" "}
+              {listNames(phase.related)}. The model itself does not leave this
+              computer.
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
@@ -1033,6 +1512,32 @@ export default function SearchPanel({
             <p className="font-medium">Results for: {lastQuery}</p>
           )}
 
+          {/* What the model added, or why it added nothing. */}
+          {reply.decomposition.status === "used" && (
+            <p className="text-sm">
+              Also searched: {reply.decomposition.subqueries.join("; ")} — sent
+              to {listNames(reply.decomposition.sent_to)}, took{" "}
+              {reply.decomposition.seconds.toFixed(1)}s.
+            </p>
+          )}
+          {/* The model answered, but nothing it offered was usable. */}
+          {reply.decomposition.reason === "no_subqueries" && (
+            <p className="text-sm">
+              Reduced mode. No related queries were added, so only your
+              original query was searched.
+            </p>
+          )}
+
+          {reply.decomposition.status === "reduced" &&
+            reply.decomposition.reason !== "no_subqueries" && (
+              <p className="text-sm">
+                Reduced mode: searched your original query only, because{" "}
+                {REASON_WORDS[reply.decomposition.reason ?? ""] ??
+                  "the query model could not help"}
+                .
+              </p>
+            )}
+
           <SourceStatusList sources={reply.sources} />
 
           {reply.partial && (
@@ -1065,18 +1570,62 @@ export default function SearchPanel({
 
           <HiddenSummary hidden={reply.hidden} />
 
-          <div>
+          <div className="flex flex-col gap-1">
             <p>
               {reply.results.length}{" "}
               {reply.results.length === 1 ? "paper" : "papers"}
             </p>
-            <p className="text-sm">{RANKING_NOTE}</p>
+
+            {/* Nothing is reordered until the reader asks for it. */}
+            {rankState.state === "working" && (
+              <p className="text-sm">
+                Preparing relevance order: {rankState.done} of{" "}
+                {rankState.total}
+              </p>
+            )}
+
+            {rankState.state === "ready" && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSortedFor(sorted ? null : rankSignature)
+                  }
+                  className="border border-black bg-white px-4 py-1"
+                >
+                  {sorted ? "Original order" : "Sort by relevance"}
+                </button>
+              </div>
+            )}
+
+            {rankState.state === "unavailable" && (
+              <div className="flex flex-col gap-2 border border-black p-3">
+                <p>{rankState.message}</p>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setRankReloads((count) => count + 1)}
+                    className="border border-black bg-white px-4 py-1"
+                  >
+                    Retry
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <p className="text-sm">
+              {sorted ? RELEVANCE_NOTE : SOURCE_ORDER_NOTE}
+            </p>
           </div>
 
           {noResults ? (
             <p className="border border-black p-3">{emptyText()}</p>
           ) : (
-            <ResultList results={reply.results} save={saveControl} />
+            <ResultList
+              results={shownResults}
+              save={saveControl}
+              relevance={sorted ? relevance : undefined}
+            />
           )}
         </div>
       )}

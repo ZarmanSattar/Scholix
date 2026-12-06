@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.ai import router as ai_router
 from app.api.deletion import router as deletion_router
 from app.api.exports import router as exports_router
 from app.api.filter_presets import router as filter_presets_router
@@ -25,6 +26,7 @@ app.include_router(deletion_router)
 app.include_router(search_router)
 app.include_router(filter_presets_router)
 app.include_router(saved_papers_router)
+app.include_router(ai_router)
 
 
 @app.get("/api/v1/health")

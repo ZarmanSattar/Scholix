@@ -60,6 +60,15 @@ export type HiddenReport = {
   reasons: HiddenReason[];
 };
 
+export type DecompositionReport = {
+  status: "off" | "used" | "reduced" | "not_needed";
+  reason: string | null;
+  subqueries: string[];
+  sent_to: string[];
+  seconds: number;
+  model: string;
+};
+
 export type SearchReply = {
   query: string;
   ranking: string;
@@ -68,6 +77,7 @@ export type SearchReply = {
   results: Paper[];
   filters_active: boolean;
   hidden: HiddenReport;
+  decomposition: DecompositionReport;
 };
 
 export type SaveState = "idle" | "saving" | "saved" | "error";
@@ -82,9 +92,19 @@ export type SaveControl = {
   onSave: (paper: Paper) => void;
 };
 
-export const RANKING_NOTE =
-  "Temporary order based on each source's own ranking. Semantic ranking is " +
-  "not added yet.";
+/** Shown while the results are in the order the sources gave. */
+export const SOURCE_ORDER_NOTE =
+  "Order taken from each source's own ranking.";
+
+/** Shown once the results have been put in relevance order. */
+export const RELEVANCE_NOTE =
+  "Relevance order for your query, worked out on this computer. A rank is " +
+  "a position in this list, not a confidence score.";
+
+export type RelevanceInfo = {
+  rank: number;
+  missingAbstract: boolean;
+};
 
 export const HIDDEN_NOTE =
   "This counts only what Scholix hid after reading the replies. It does not " +
@@ -344,12 +364,29 @@ function SaveButton({
   );
 }
 
-function ResultCard({ paper, save }: { paper: Paper; save?: SaveControl }) {
+function ResultCard({
+  paper,
+  save,
+  relevance,
+}: {
+  paper: Paper;
+  save?: SaveControl;
+  relevance?: RelevanceInfo;
+}) {
   const link = safeUrl(paper.url);
   const pdf = safeUrl(paper.pdf_url);
 
   return (
     <li className="border border-black p-3">
+      {relevance !== undefined && (
+        <p className="text-sm font-medium">
+          Relevance rank {relevance.rank}
+          {/* Said plainly, because a paper with no abstract was placed on
+              less evidence than the others. */}
+          {relevance.missingAbstract && " · Ranked without abstract"}
+        </p>
+      )}
+
       <h3 className="font-medium">
         {link ? <Outside href={link}>{paper.title}</Outside> : paper.title}
       </h3>
@@ -404,14 +441,21 @@ function ResultCard({ paper, save }: { paper: Paper; save?: SaveControl }) {
 export function ResultList({
   results,
   save,
+  relevance,
 }: {
   results: Paper[];
   save?: SaveControl;
+  relevance?: Map<string, RelevanceInfo>;
 }) {
   return (
     <ul className="flex flex-col gap-3">
       {results.map((paper) => (
-        <ResultCard key={paper.id} paper={paper} save={save} />
+        <ResultCard
+          key={paper.id}
+          paper={paper}
+          save={save}
+          relevance={relevance?.get(paper.id)}
+        />
       ))}
     </ul>
   );

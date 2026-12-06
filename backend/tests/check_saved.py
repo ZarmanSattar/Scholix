@@ -50,6 +50,14 @@ def run():
 
 
     from app.api import deletion, exports, saved_papers
+    from app.ai import vectors as fake_vectors
+
+    # Account deletion now clears the user's vectors first. These checks
+    # are about the database, so the vector store is stood in for and the
+    # real one is never contacted.
+    removed_vectors = []
+    real_delete_user = fake_vectors.delete_user
+    fake_vectors.delete_user = removed_vectors.append
     from app.api.me import get_me
     from app.api.projects import ProjectCreate, create_project
     from app.api.saved_papers import PaperIn, dedup_key, same_paper

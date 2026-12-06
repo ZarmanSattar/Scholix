@@ -191,6 +191,14 @@ def run():
     from fastapi import HTTPException
 
     from app.api import deletion, exports
+    from app.ai import vectors as fake_vectors
+
+    # Account deletion now clears the user's vectors first. These checks
+    # are about the database, so the vector store is stood in for and the
+    # real one is never contacted.
+    removed_vectors = []
+    real_delete_user = fake_vectors.delete_user
+    fake_vectors.delete_user = removed_vectors.append
     from app.api.filter_presets import (
         PresetCreate, create_preset, delete_preset, list_presets,
     )

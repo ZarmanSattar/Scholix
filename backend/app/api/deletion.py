@@ -11,6 +11,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.ai import vectors
 from app.api import exports
 from app.core.auth import get_current_clerk_user_id
 from app.core.config import settings
@@ -62,7 +63,21 @@ def purge_files(user_id) -> None:
 
 
 def purge_records(db: Session, clerk_user_id: str) -> None:
-    """Delete only this user's row; their projects cascade with it."""
+    """Delete only this user's stored records.
+
+    Their vectors go first, while their user id is still known. A vector
+    store that cannot be reached fails this step so it can be retried,
+    rather than leaving vectors behind with no row to find them by.
+    """
+    owner = db.execute(
+        select(User.id).where(User.clerk_user_id == clerk_user_id)
+    ).scalar_one_or_none()
+
+    if owner is not None:
+        # A collection that was never created means there is nothing of
+        # theirs to remove, which counts as done.
+        vectors.delete_user(str(owner))
+
     db.execute(delete(User).where(User.clerk_user_id == clerk_user_id))
     db.commit()
     # Their cached search replies go too, so nothing of theirs is left in

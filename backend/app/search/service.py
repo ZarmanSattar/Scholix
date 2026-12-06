@@ -10,13 +10,16 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from app.ai import decompose
+from app.core.config import settings
 from app.search import http, sources
 from app.search.filters import SearchFilters
 from app.search.merge import merge_records
 from app.search.models import (
     SOURCE_ORDER,
+    DecompositionReport,
     HiddenReport,
     Record,
     SearchResponse,
@@ -54,7 +57,14 @@ MESSAGES = {
     "error": "This source could not be read.",
 }
 
-_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="scholix-search")
+# Room for one search's whole fan-out at once: four sources for the
+# original query, one decomposition, and up to three related queries for
+# each of the two sources that take them. No task here waits on another,
+# so a full pool only ever delays work, never deadlocks it.
+_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="scholix-search")
+
+# Only these two sources are given the model's related queries.
+SUBQUERY_SOURCES: tuple[str, ...] = ("openalex", "crossref")
 
 # Keyed by user, source, query, result limit and the filter values that
 # were actually sent, so changing a filter this source cannot apply still
@@ -92,6 +102,7 @@ def reset_state() -> None:
     with _cooldown_lock:
         _cooldowns.clear()
     _last_sent.clear()
+    decompose.reset_state()
 
 
 def clear_user(user_key: str) -> None:
@@ -99,6 +110,8 @@ def clear_user(user_key: str) -> None:
     with _cache_lock:
         for key in [key for key in _cache if key[0] == user_key]:
             del _cache[key]
+    # Their remembered related queries go too.
+    decompose.clear_user(user_key)
 
 
 def _cache_key(
@@ -341,13 +354,35 @@ def _run_source(
 # ------------------------------------------------------------------ one search
 
 
+def _run_subquery(
+    user_key: str,
+    text: str,
+    source: str,
+    deadline: float,
+    limit: int,
+    filters: SearchFilters,
+) -> list[Record]:
+    """Records for one related query. A failure simply yields none."""
+    try:
+        outcome = _run_source(user_key, text, source, deadline, limit, filters)
+    except Exception:
+        return []
+    return outcome.records if outcome.status == "ok" else []
+
+
 def run_search(
     user_key: str,
     query: str,
     enabled,
     filters: SearchFilters | None = None,
+    decompose_query: bool = False,
 ) -> SearchResponse:
-    """Search every enabled source at once and merge what comes back."""
+    """Search every enabled source at once and merge what comes back.
+
+    The original query goes to all of them straight away. When asked, the
+    local model is given a small budget, in parallel, to suggest related
+    queries for the two sources that take them.
+    """
     narrowing = filters or SearchFilters()
     active = narrowing.active
     limit = RESULTS_PER_SOURCE_FILTERED if active else RESULTS_PER_SOURCE
@@ -356,6 +391,7 @@ def run_search(
     wanted = set(enabled or ())
     order = [name for name in SOURCE_ORDER if name in wanted]
 
+    # The original query starts immediately, before anything else.
     futures = {
         name: _pool.submit(
             _run_source, user_key, query, name, deadline, limit, narrowing
@@ -363,8 +399,17 @@ def run_search(
         for name in order
     }
 
+    # Only worth asking the model when there is somewhere to send the
+    # answers.
+    targets = [name for name in SUBQUERY_SOURCES if name in wanted]
+    thinking = None
+    if decompose_query and targets:
+        thinking = _pool.submit(decompose.propose, user_key, query)
+
     reports: list[SourceReport] = []
     records_by_source: dict[str, list[Record]] = {}
+    seen_ids: dict[str, set[str]] = {}
+    limited: set[str] = set()
 
     for name in order:
         remaining = deadline - time.monotonic()
@@ -377,7 +422,10 @@ def run_search(
             outcome = _Outcome("error", message=MESSAGES["error"])
 
         if outcome.status == "ok":
-            records_by_source[name] = outcome.records
+            records_by_source[name] = list(outcome.records)
+            seen_ids[name] = {record.source_id for record in outcome.records}
+        if outcome.status == "rate_limited":
+            limited.add(name)
 
         reports.append(
             SourceReport(
@@ -391,6 +439,79 @@ def run_search(
             )
         )
 
+    thought = DecompositionReport(
+        status="off" if not decompose_query else "not_needed",
+        model=settings.qwen_model,
+    )
+
+    if thinking is not None:
+        remaining = deadline - time.monotonic()
+        try:
+            subqueries, reason, seconds = thinking.result(
+                timeout=max(remaining, 0.0)
+            )
+        except FutureTimeout:
+            subqueries, reason, seconds = [], decompose.TOO_SLOW, remaining
+        except Exception:
+            subqueries, reason, seconds = [], decompose.UNAVAILABLE, 0.0
+
+        thought.seconds = round(max(seconds, 0.0), 3)
+        thought.subqueries = list(subqueries)
+
+        if not subqueries:
+            thought.status = (
+                "not_needed" if reason == decompose.NO_SUBQUERIES else "reduced"
+            )
+            thought.reason = reason
+        else:
+            # A source resting under a rate limit is left alone.
+            sendable = [name for name in targets if name not in limited]
+            extra = [
+                (
+                    name,
+                    _pool.submit(
+                        _run_subquery, user_key, text, name, deadline, limit,
+                        narrowing,
+                    ),
+                )
+                for name in sendable
+                for text in subqueries
+            ]
+
+            for name, future in extra:
+                left = deadline - time.monotonic()
+                try:
+                    found = future.result(timeout=max(left, 0.0))
+                except Exception:
+                    # Never turns a working source into a failed one.
+                    found = []
+                # A source that could not answer the original query keeps
+                # its own report; related records are not folded into it.
+                if not found or name not in records_by_source:
+                    continue
+
+                known = seen_ids.setdefault(name, set())
+                bucket = records_by_source[name]
+                for record in found:
+                    if record.source_id in known:
+                        continue
+                    known.add(record.source_id)
+                    # Records may be shared with the reply cache, so give
+                    # this search its own copy rather than renumbering
+                    # someone else's. Related records come last.
+                    bucket.append(replace(record, position=len(bucket)))
+
+            if sendable:
+                thought.status = "used"
+                thought.sent_to = sendable
+                for entry in reports:
+                    if entry.source in records_by_source:
+                        entry.result_count = len(records_by_source[entry.source])
+            else:
+                # Every source that takes them was resting.
+                thought.status = "reduced"
+                thought.reason = decompose.BUSY
+
     merged = merge_records(records_by_source)
     kept, hidden = screen(merged, narrowing)
 
@@ -402,4 +523,5 @@ def run_search(
         results=kept,
         filters_active=active,
         hidden=hidden if active else HiddenReport(total=0, reasons=[]),
+        decomposition=thought,
     )

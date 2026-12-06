@@ -107,6 +107,21 @@ class HiddenReport(BaseModel):
     reasons: list[HiddenReason] = []
 
 
+class DecompositionReport(BaseModel):
+    """What the local model was asked for, and what came of it.
+
+    "used" means related queries were sent as well. "reduced" means the
+    search ran on the original query alone, and `reason` says why.
+    """
+
+    status: Literal["off", "used", "reduced", "not_needed"] = "off"
+    reason: str | None = None
+    subqueries: list[str] = []
+    sent_to: list[str] = []
+    seconds: float = 0.0
+    model: str = ""
+
+
 class SearchResponse(BaseModel):
     query: str
     ranking: str
@@ -115,3 +130,4 @@ class SearchResponse(BaseModel):
     results: list[PaperResult]
     filters_active: bool = False
     hidden: HiddenReport = HiddenReport()
+    decomposition: DecompositionReport = DecompositionReport()
