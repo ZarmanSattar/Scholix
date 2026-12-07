@@ -299,6 +299,15 @@ def run():
         lambda: setattr(exports, "EXPORT_ROOT", real_export_root)
     )
 
+    # The status check below names the provider, so the provider has to be
+    # the one this suite expects rather than whatever the environment is
+    # set to at the moment.
+    real_summary_provider = settings.summary_provider
+    settings.summary_provider = "local"
+    restore_after.append(
+        lambda: setattr(settings, "summary_provider", real_summary_provider)
+    )
+
     A, B = "test_papers_a", "test_papers_b"
 
     def with_db(function, **kwargs):

@@ -1,9 +1,19 @@
-"""Cutting a parsed paper into pieces a model with 8192 context can read.
+"""Choosing which passages a call is shown, and cutting them to fit.
 
-A window is built from whole sentences, never part of one, and each line
-carries its own anchor so the model can cite what it used. Length is
-estimated rather than tokenized: four characters to a token, which is
-close enough to keep well inside the allowance and costs nothing.
+Summaries are section-targeted. A short summary is written from the
+abstract, the introduction and the conclusion; each structured field is
+written from the sections that feed that field and nothing else. Section
+titles vary between papers, so they are matched by keyword, case
+insensitively, and the numbering in "3.2 Model Architecture" is simply
+part of the string that is searched.
+
+A selection that is over the input cap is cut by whole sentences, in
+proportion to each section's length, so one long section cannot crowd the
+others out and no sentence is ever shown half way through.
+
+The window and group helpers are kept for the fallback path: a paper with
+no recognizable sections at all is still read straight through, mapped and
+reduced, as it was before.
 """
 from dataclasses import dataclass
 
@@ -68,6 +78,13 @@ _ROLE_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 
+# What a short summary is written from, when the paper has them.
+BRIEF_WORDS = ("abstract", "introduction", "conclusion")
+
+# The roles a short summary falls back to when the paper names none of the
+# three sections above.
+BRIEF_ROLES = ("problem", "limitations")
+
 
 def estimate_tokens(text: str) -> int:
     """Four characters to a token, as agreed for the budget."""
@@ -86,9 +103,36 @@ def role_of(section: str | None) -> str | None:
     return None
 
 
+def is_brief(section: str | None) -> bool:
+    """Whether this section is one a short summary is written from."""
+    if not section:
+        return False
+    name = section.casefold()
+    return any(word in name for word in BRIEF_WORDS)
+
+
+def recognized(rows: list) -> bool:
+    """Whether any section in this paper feeds any field.
+
+    A paper where this is false has no usable section headings, and is
+    the only case that still falls back to reading the whole thing.
+    """
+    return any(role_of(row.section) is not None for row in rows)
+
+
 def line(passage) -> str:
     """One sentence, with the anchor the model must cite it by."""
     return f"[{passage.passage_id}] {passage.text}"
+
+
+def anchors_of(rows: list) -> list[str]:
+    """The anchors of these passages, in order, once each."""
+    return list(dict.fromkeys(row.passage_id for row in rows))
+
+
+def body(rows: list) -> str:
+    """The text of these passages, one sentence to a line."""
+    return "\n".join(line(row) for row in rows)
 
 
 @dataclass(frozen=True)
@@ -100,8 +144,105 @@ class Window:
 
 
 def total_tokens(rows: list) -> int:
-    """How long the whole paper is, measured the way a window is."""
+    """How long these passages are, measured the way a window is."""
     return sum(estimate_tokens(line(row)) for row in rows)
+
+
+# ------------------------------------------------------------- choosing rows
+
+
+def section_names(rows: list) -> list[str]:
+    """The section names these passages come from, in order, once each."""
+    seen: list[str] = []
+    for row in rows:
+        name = (row.section or "").strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def by_role(rows: list) -> dict:
+    """The passages that feed each field, in paper order.
+
+    A role with no matching section is absent, never empty-but-present,
+    so a caller cannot mistake "no section" for "a section with nothing
+    in it".
+    """
+    out: dict = {}
+    for row in rows:
+        role = role_of(row.section)
+        if role is None:
+            continue
+        out.setdefault(role, []).append(row)
+    return out
+
+
+def brief(rows: list) -> list:
+    """What a TLDR or an overview is written from.
+
+    The abstract, the introduction and the conclusion when the paper
+    names them; otherwise the sections that feed the problem and the
+    limitations; otherwise the whole paper, which `fit` then cuts down.
+    One call either way.
+    """
+    chosen = [row for row in rows if is_brief(row.section)]
+    if chosen:
+        return chosen
+    chosen = [row for row in rows if role_of(row.section) in BRIEF_ROLES]
+    if chosen:
+        return chosen
+    return list(rows)
+
+
+def _sections(rows: list) -> list[list]:
+    """The passages split into runs of one section, in paper order."""
+    out: list[list] = []
+    current: list = []
+    name = object()
+    for row in rows:
+        this = row.section
+        if current and this != name:
+            out.append(current)
+            current = []
+        name = this
+        current.append(row)
+    if current:
+        out.append(current)
+    return out
+
+
+def fit(rows: list, cap: int | None = None) -> list:
+    """Cut a selection to the cap, each section in proportion.
+
+    Only whole sentences are kept, and every section that had anything
+    keeps at least its first sentence, so a short section is never
+    rounded away entirely. That floor means the result can run a little
+    over the cap on a paper with very many sections, which the context
+    allowance leaves room for.
+    """
+    if cap is None:
+        cap = INPUT_TOKEN_CAP
+    if not rows:
+        return []
+
+    total = total_tokens(rows)
+    if total <= cap:
+        return list(rows)
+
+    kept: list = []
+    for group in _sections(rows):
+        share = int(cap * total_tokens(group) / total) if total else 0
+        used = 0
+        for row in group:
+            size = estimate_tokens(line(row))
+            if used and used + size > share:
+                break
+            used += size
+            kept.append(row)
+    return kept
+
+
+# ------------------------------------------------------ the fallback path
 
 
 def windows(rows: list) -> list[Window]:
@@ -174,6 +315,9 @@ def groups(texts: list[str], cap: int | None = None) -> list[list[int]]:
     return out
 
 
+# ----------------------------------------------------------- prompt notes
+
+
 def sections_note(rows: list) -> str:
     """A line for the prompt saying which sections the paper has.
 
@@ -181,11 +325,7 @@ def sections_note(rows: list) -> str:
     actually there instead of being asked for fields the paper has no
     text for.
     """
-    seen: list[str] = []
-    for row in rows:
-        name = (row.section or "").strip()
-        if name and name not in seen:
-            seen.append(name)
+    seen = section_names(rows)
 
     found: list[str] = []
     for role in ROLES:
@@ -203,4 +343,18 @@ def sections_note(rows: list) -> str:
         + "\n".join(f"- {entry}" for entry in found)
         + "\nA field with no section here is very likely unsupported: "
         "leave it out rather than guessing."
+    )
+
+
+def shown_note(rows: list) -> str:
+    """A line naming only the sections this one call is being shown."""
+    seen = section_names(rows)
+    if not seen:
+        return (
+            "The text below is part of the paper. The parse gave it no "
+            "section heading."
+        )
+    return (
+        "The text below is taken from these sections of the paper, and "
+        "from nowhere else: " + ", ".join(seen[:8]) + "."
     )

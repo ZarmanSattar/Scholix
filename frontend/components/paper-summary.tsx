@@ -8,6 +8,11 @@
  * from an abstract alone is labelled as one, and every claim's anchors
  * open the stored passage so a reader can check it.
  *
+ * The missing-field badges belong to a structured summary and to an
+ * abstract-only one. A TLDR and an overview never ask for those four
+ * fields, so saying they could not be confirmed would be telling a
+ * reader about a question nobody put.
+ *
  * All paper text is rendered as plain text. Nothing here sets HTML.
  */
 
@@ -81,6 +86,11 @@ function missingWords(name: string, mode: string | null): string {
   if (mode === ABSTRACT_ONLY) return NOT_CONFIRMED;
   if (name === "problem" || name === "methodology") return NOT_CONFIRMED;
   return NOT_IN_PAPER;
+}
+
+/** Whether this summary was one the four fields were ever asked for. */
+function badgesApply(summary: Summary): boolean {
+  return summary.level === "structured" || summary.mode === ABSTRACT_ONLY;
 }
 
 /** "Summaries: local" or "Summaries: Groq (backup)", never a setting. */
@@ -201,7 +211,10 @@ function SummaryBody({
   fromSaved: boolean;
   openAnchor: (anchor: string) => void;
 }) {
-  const missing = textList(summary.incomplete_fields);
+  // Only shown where the four fields were actually asked for.
+  const missing = badgesApply(summary)
+    ? textList(summary.incomplete_fields)
+    : [];
   const anchors = textList(summary.source_anchors);
   const structured = summary.level === "structured";
 

@@ -1,13 +1,25 @@
 """Writing one summary, from the stored parse of one paper.
 
 The order is always the same: look in the cache and then the summaries
-table, and only ask the model if neither has it. A long paper is read in
-windows, the notes are merged, and the final answer is checked against the
-paper before anything is stored.
+table, and only ask the model if neither has it.
 
-Nothing here invents a field. A field the paper does not support is listed
-in incomplete_fields, and a summary made from an abstract alone is
-labelled as one and offered at the TLDR level only.
+What is asked for depends on the level, and on nothing else:
+
+* a TLDR or an overview is ONE call over the abstract, the introduction and
+  the conclusion, cut to the input allowance by whole sentences;
+* a structured summary is one small call per field, each shown only the
+  sections that feed that field, and then one tiny call that writes the
+  summary from those answers;
+* a paper with no recognizable section headings at all, and only such a
+  paper, is still read straight through, mapped and reduced as before, and
+  says so in its summary.
+
+Nothing here invents a field. A field with no matching section is marked
+incomplete and is never filled from somewhere else in the paper. A field's
+anchors can only be passages that field's own call was shown, and only the
+ones the model actually cited; when it cited none, the first sentences of
+what it was shown stand in, so a claim always points at text a reader can
+open.
 """
 import hashlib
 import uuid
@@ -25,6 +37,8 @@ ABSTRACT_ONLY = validator.ABSTRACT_ONLY
 
 LEVELS = prompts.LEVELS
 DEFAULT_LEVEL = "tldr"
+BRIEF_LEVELS = ("tldr", "overview")
+STRUCTURED = "structured"
 
 # The parse an abstract-only summary belongs to: there isn't one.
 ABSTRACT_PARSER_VERSION = "abstract"
@@ -54,6 +68,13 @@ ABSTRACT_TLDR_ONLY = (
     "overview or a structured summary."
 )
 
+# How many anchors one summary may carry. A short summary points at a
+# handful of sentences; a structured one has four fields to support.
+ANCHOR_CAPS = {"tldr": 6, "overview": 6, "structured": 10}
+
+# How many of a field's own passages stand in when the model cited none.
+FIELD_ANCHOR_FALLBACK = 2
+
 # How many times notes may be merged before the final answer is written.
 MAX_REDUCE_ROUNDS = 4
 
@@ -61,6 +82,8 @@ MAX_REDUCE_ROUNDS = 4
 NOTE_FALLBACK_CHARS = 2000
 # How many of a window's own anchors to keep when the model cited none.
 NOTE_FALLBACK_ANCHORS = 3
+
+NOT_JSON = "The answer was not a JSON object."
 
 
 class SummaryError(Exception):
@@ -137,11 +160,29 @@ def identity(db: Session, paper: SavedPaper, mode: str) -> Identity:
 # --------------------------------------------------------- asking the model
 
 
-def _ask(db: Session, budget, prompt: str) -> str:
+def _guard(db: Session, budget):
+    """What a provider may call while it is waiting on an allowance.
+
+    It raises if the job has been cancelled or has run out of time, and
+    otherwise says how many seconds the job has left. Without a budget
+    there is nothing to check and nothing to report.
+    """
+    if budget is None:
+        return None
+
+    def check() -> float:
+        budget.check(db)
+        return budget.remaining()
+
+    return check
+
+
+def _ask(db: Session, budget, prompt: str, kind: str) -> str:
     """One call, inside whatever the job has left.
 
     The budget is checked before and after, so a cancel or a time limit
-    lands between calls rather than part way through a paper.
+    lands between calls rather than part way through a paper, and the
+    guard lets a provider that has to wait check it in between as well.
     """
     remaining = None
     if budget is not None:
@@ -149,7 +190,12 @@ def _ask(db: Session, budget, prompt: str) -> str:
         remaining = budget.remaining()
 
     try:
-        answer = provider.generate(prompt, provider.call_timeout(remaining))
+        answer = provider.generate(
+            prompt,
+            provider.call_timeout(remaining),
+            kind,
+            _guard(db, budget),
+        )
     except provider.ProviderError as error:
         raise SummaryError(
             error.code, retryable=error.retryable, message=error.message
@@ -168,6 +214,7 @@ def _settled(
     mode: str,
     known: set,
     prompt_text: str,
+    kind: str,
 ) -> validator.Result:
     """An answer that passed the checks, after at most one repair.
 
@@ -175,7 +222,7 @@ def _settled(
     and the rest marked incomplete. If not even that is a valid summary,
     the job fails rather than storing something unchecked.
     """
-    first = _ask(db, budget, prompt_text)
+    first = _ask(db, budget, prompt_text, kind)
     result, problems = validator.validate(
         first, level=level, mode=mode, known_anchors=known
     )
@@ -184,7 +231,10 @@ def _settled(
 
     # Exactly one more attempt, told what was wrong with the last one.
     second = _ask(
-        db, budget, prompts.repair(prompt_text, first, " ".join(problems))
+        db,
+        budget,
+        prompts.repair(prompt_text, first, " ".join(problems)),
+        kind,
     )
     result, problems = validator.validate(
         second, level=level, mode=mode, known_anchors=known
@@ -200,6 +250,177 @@ def _settled(
             INVALID_OUTPUT, retryable=False, message=MESSAGES[INVALID_OUTPUT]
         )
     return kept
+
+
+# ------------------------------------------------- a TLDR or an overview
+
+
+def _brief(db: Session, budget, level: str, rows: list) -> validator.Result:
+    """One call over the abstract, the introduction and the conclusion.
+
+    The four fields belong to a structured summary, so they are cleared
+    here whatever the model volunteered: three sections are not grounds
+    for stating a paper's methodology.
+    """
+    kind = provider.CALL_TLDR if level == "tldr" else provider.CALL_OVERVIEW
+    shown = chunker.fit(chunker.brief(rows), provider.input_cap(kind))
+    allowed = set(chunker.anchors_of(shown))
+
+    result = _settled(
+        db,
+        budget,
+        level=level,
+        mode=FULL_TEXT,
+        known=allowed,
+        prompt_text=prompts.brief(
+            level, chunker.shown_note(shown), chunker.body(shown)
+        ),
+        kind=kind,
+    )
+
+    for field in validator.FIELDS:
+        setattr(result, field, None)
+    result.incomplete_fields = list(validator.FIELDS)
+    result.source_anchors = result.source_anchors[:ANCHOR_CAPS[level]]
+    return result
+
+
+# --------------------------------------------------- a structured summary
+
+
+def _read_field(raw: str, allowed: set) -> tuple[str | None, list]:
+    """One field answer: its text, and the anchors it may keep.
+
+    An anchor this call was not shown is dropped, exactly as an anchor
+    from another paper always was.
+    """
+    payload = validator.read_json(raw)
+    if not isinstance(payload, dict):
+        return None, []
+
+    text = validator.strip_controls(payload.get("summary_text")).strip()
+    text = text[: validator.MAX_FIELD_CHARS].strip()
+    if not text:
+        return None, []
+
+    cited, _foreign = validator.own_anchors(
+        payload.get("source_anchors"), allowed
+    )
+    return text, cited
+
+
+def _field(
+    db: Session, budget, role: str, rows: list
+) -> tuple[str | None, list]:
+    """One field, from its own sections and from nothing else."""
+    shown = chunker.fit(rows, provider.input_cap(provider.CALL_FIELD))
+    if not shown:
+        return None, []
+
+    order = chunker.anchors_of(shown)
+    allowed = set(order)
+    prompt_text = prompts.field(
+        role, chunker.shown_note(shown), chunker.body(shown)
+    )
+
+    raw = _ask(db, budget, prompt_text, provider.CALL_FIELD)
+    text, cited = _read_field(raw, allowed)
+
+    if text is None and not isinstance(validator.read_json(raw), dict):
+        # Unreadable rather than unsupported: one repair, as everywhere.
+        raw = _ask(
+            db,
+            budget,
+            prompts.repair(prompt_text, raw, NOT_JSON),
+            provider.CALL_FIELD,
+        )
+        text, cited = _read_field(raw, allowed)
+
+    if text is None:
+        return None, []
+
+    if not cited:
+        cited = order[:FIELD_ANCHOR_FALLBACK]
+
+    if role in validator.REQUIRED_FIELDS and not cited:
+        # The old rule stands: these two are never shown unsupported.
+        return None, []
+
+    return text, cited
+
+
+def _final_summary(db: Session, budget, supported: list) -> str:
+    """The one tiny call that writes the summary from the field answers.
+
+    Its answer is a convenience, not evidence: if it comes back unusable
+    the field answers themselves are joined instead, which says nothing
+    the fields did not already say.
+    """
+    findings = "\n".join(f"{role}: {text}" for role, text in supported)
+    raw = _ask(db, budget, prompts.final(findings), provider.CALL_FINAL)
+
+    payload = validator.read_json(raw)
+    text = ""
+    if isinstance(payload, dict):
+        text = validator.strip_controls(payload.get("summary_text")).strip()
+
+    if not text:
+        text = " ".join(answer for _role, answer in supported)
+
+    return text[: validator.MAX_SUMMARY_CHARS].strip()
+
+
+def _structured(db: Session, budget, rows: list) -> validator.Result:
+    """Up to four small calls, one per field, then one to write it up."""
+    buckets = chunker.by_role(rows)
+
+    values: dict = {}
+    anchors: list = []
+
+    for role in validator.FIELDS:
+        own = buckets.get(role)
+        if not own:
+            # No section feeds this field, so it stays unsupported. It is
+            # never taken from another part of the paper.
+            values[role] = None
+            continue
+
+        text, cited = _field(db, budget, role, own)
+        values[role] = text
+        if text is None:
+            continue
+        for anchor in cited:
+            if anchor not in anchors:
+                anchors.append(anchor)
+
+    supported = [
+        (role, values[role]) for role in validator.FIELDS if values[role]
+    ]
+    if not supported:
+        raise SummaryError(
+            INVALID_OUTPUT, retryable=False, message=MESSAGES[INVALID_OUTPUT]
+        )
+
+    summary_text = _final_summary(db, budget, supported)
+    if not summary_text:
+        raise SummaryError(
+            INVALID_OUTPUT, retryable=False, message=MESSAGES[INVALID_OUTPUT]
+        )
+
+    return validator.Result(
+        summary_text=summary_text,
+        problem=values["problem"],
+        methodology=values["methodology"],
+        results=values["results"],
+        limitations=values["limitations"],
+        incomplete_fields=[
+            role for role in validator.FIELDS if values[role] is None
+        ],
+        source_anchors=anchors[: ANCHOR_CAPS[STRUCTURED]],
+    )
+
+
+# ---------------------------------------- the fallback: no sections at all
 
 
 def _note(index: int, raw: str, window_anchors: tuple) -> Note:
@@ -257,13 +478,62 @@ def _merged(db: Session, budget, notes: list, sections: str) -> list:
                     for anchor in notes[position].anchors
                 )
             )
-            raw = _ask(db, budget, prompts.reduce(sections, body))
+            raw = _ask(
+                db,
+                budget,
+                prompts.reduce(sections, body),
+                provider.CALL_REDUCE,
+            )
             merged.append(_note(index, raw, anchors))
 
         notes = merged
         rounds += 1
 
     return notes
+
+
+def _whole_paper(
+    db: Session, budget, level: str, rows: list, known: set
+) -> validator.Result:
+    """The old path, for a paper the parse found no headings in."""
+    sections = chunker.sections_note(rows)
+
+    if chunker.total_tokens(rows) <= provider.input_cap(provider.CALL_COMBINE):
+        prompt_text = prompts.direct(level, sections, chunker.body(rows))
+    else:
+        notes = [
+            _note(
+                window.index,
+                _ask(
+                    db,
+                    budget,
+                    prompts.map_window(sections, window.text),
+                    provider.CALL_MAP,
+                ),
+                window.anchors,
+            )
+            for window in chunker.windows(rows)
+        ]
+        notes = _merged(db, budget, notes, sections)
+        prompt_text = prompts.combine(level, sections, _joined(notes))
+
+    result = _settled(
+        db,
+        budget,
+        level=level,
+        mode=FULL_TEXT,
+        known=known,
+        prompt_text=prompt_text,
+        kind=provider.CALL_COMBINE,
+    )
+    result.source_anchors = result.source_anchors[: ANCHOR_CAPS[level]]
+
+    # Said plainly, because this summary was not targeted at sections.
+    if not result.summary_text.startswith(prompts.NO_SECTIONS_LABEL):
+        result.summary_text = (
+            f"{prompts.NO_SECTIONS_LABEL} {result.summary_text}"
+        )
+    return result
 
 
 # ------------------------------------------------------------------ the work
@@ -319,6 +589,7 @@ def build(
             mode=ABSTRACT_ONLY,
             known=set(),
             prompt_text=prompts.abstract_only(paper.abstract or ""),
+            kind=provider.CALL_ABSTRACT,
         )
         if not result.summary_text.startswith(prompts.ABSTRACT_LABEL):
             result.summary_text = (
@@ -331,32 +602,14 @@ def build(
                 NO_SOURCE, retryable=False, message=MESSAGES[NO_SOURCE]
             )
 
-        known = passages.known_ids(db, paper.id)
-        sections = chunker.sections_note(rows)
-
-        if chunker.total_tokens(rows) <= chunker.INPUT_TOKEN_CAP:
-            body = "\n".join(chunker.line(row) for row in rows)
-            prompt_text = prompts.direct(level, sections, body)
+        if not chunker.recognized(rows):
+            result = _whole_paper(
+                db, budget, level, rows, passages.known_ids(db, paper.id)
+            )
+        elif level == STRUCTURED:
+            result = _structured(db, budget, rows)
         else:
-            notes = [
-                _note(
-                    window.index,
-                    _ask(db, budget, prompts.map_window(sections, window.text)),
-                    window.anchors,
-                )
-                for window in chunker.windows(rows)
-            ]
-            notes = _merged(db, budget, notes, sections)
-            prompt_text = prompts.combine(level, sections, _joined(notes))
-
-        result = _settled(
-            db,
-            budget,
-            level=level,
-            mode=FULL_TEXT,
-            known=known,
-            prompt_text=prompt_text,
-        )
+            result = _brief(db, budget, level, rows)
 
     payload = {
         "paper_id": str(paper.id),

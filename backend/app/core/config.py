@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     # No default on purpose: the backup refuses to run unless a model is
     # named explicitly.
     groq_model: str = ""
+    # How many tokens the backup may send in any sixty seconds. The
+    # default is well inside a free key's allowance; a paid key can raise
+    # it. Zero turns the pacing off.
+    groq_tokens_per_minute: int = 6000
 
     max_pdf_mb: int = 50
     max_pdf_pages: int = 100

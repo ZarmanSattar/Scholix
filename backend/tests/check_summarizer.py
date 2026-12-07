@@ -2,8 +2,9 @@
 
 Offline and safe: a temporary database, temporary users, fake keys, a
 temporary paper folder, a stand-in model service on loopback, a stand-in
-cache and a stand-in transport for the backup provider. Nothing reaches a
-real GROBID, Redis, Ollama, Groq or any academic source.
+cache, a stand-in transport for the backup provider and a fake clock for
+its pacing. Nothing reaches a real GROBID, Redis, Ollama, Groq or any
+academic source, and nothing here ever really sleeps.
 
     python backend/tests/check_summarizer.py
 """
@@ -13,7 +14,6 @@ import sys
 import tempfile
 import threading
 import time
-import types
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -48,18 +48,59 @@ def canned(anchors, summary="Two short lines.\nA second short line."):
     )
 
 
+def _shown_anchors(prompt):
+    return [
+        anchor
+        for anchor in dict.fromkeys(ANCHOR_PATTERN.findall(prompt))
+        if anchor != EXAMPLE_ANCHOR
+    ]
+
+
 def smart_answer(prompt):
     """What a well behaved model would send back for this prompt.
 
     The anchors are taken out of the prompt itself, so an answer always
     cites the paper it was actually shown.
     """
-    found = [
-        anchor
-        for anchor in dict.fromkeys(ANCHOR_PATTERN.findall(prompt))
-        if anchor != EXAMPLE_ANCHOR
-    ]
-    return canned(found[:2])
+    return canned(_shown_anchors(prompt)[:2])
+
+
+def cite_all(prompt):
+    """An answer that cites every anchor it was shown, to test the caps."""
+    return canned(_shown_anchors(prompt))
+
+
+def no_json(prompt):
+    """An answer that is not JSON at all, however it is asked."""
+    return "I am afraid I cannot help with that."
+
+
+# ------------------------------------------------------------- a fake clock
+
+
+class Clock:
+    """A clock and a sleep the pacing can be checked against.
+
+    Sleeping moves the clock forward instead of waiting, so a sixty
+    second pause costs nothing and every slice can be inspected.
+    """
+
+    now = 1000.0
+    slept = []
+
+    @staticmethod
+    def monotonic():
+        return Clock.now
+
+    @staticmethod
+    def sleep(seconds):
+        Clock.slept.append(seconds)
+        Clock.now += seconds
+
+    @staticmethod
+    def reset():
+        Clock.now = 1000.0
+        Clock.slept.clear()
 
 
 # --------------------------------------------------- stand-in model service
@@ -69,6 +110,7 @@ class FakeOllama(BaseHTTPRequestHandler):
     """Stands in for Ollama. Behaviour comes from the class attributes."""
 
     calls = []
+    bodies = []
     answers = []
     builder = staticmethod(smart_answer)
     status = 200
@@ -94,6 +136,7 @@ class FakeOllama(BaseHTTPRequestHandler):
             body = {}
         prompt = body.get("prompt") or ""
         FakeOllama.calls.append(prompt)
+        FakeOllama.bodies.append(body)
 
         if FakeOllama.hook is not None:
             FakeOllama.hook(len(FakeOllama.calls), prompt)
@@ -185,11 +228,12 @@ class FakeGroq:
 
     calls = []
     replies = []
-    slept = []
+    times = []
 
     @staticmethod
     def post(body, timeout):
         FakeGroq.calls.append(body)
+        FakeGroq.times.append(Clock.now)
         if FakeGroq.replies:
             status, payload, headers = FakeGroq.replies.pop(0)
         else:
@@ -201,13 +245,28 @@ class FakeGroq:
         return status, payload, headers
 
 
+def worst_minute(times, cost, window=60.0):
+    """The most that was sent inside any one window of `window` seconds."""
+    worst = 0
+    for start in times:
+        worst = max(
+            worst,
+            sum(cost for at in times if start <= at < start + window),
+        )
+    return worst
+
+
+class Stop(Exception):
+    """Stands in for a job that has been cancelled."""
+
+
 from alembic import command
 from alembic.config import Config
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 
 REAL_URL = settings.database_url
 TEMP_DB = "scholix_summary_" + uuid.uuid4().hex[:12]
@@ -294,13 +353,14 @@ def run():
     # --- the backup provider's only network call
     real_post = groq._post_json
     groq._post_json = FakeGroq.post
-    restore_after.append(lambda: setattr(groq, "_post_json", FakeGroq.post))
     restore_after.append(lambda: setattr(groq, "_post_json", real_post))
 
-    # --- and its waiting, so a rate limit check takes no real time
-    real_time = groq.time
-    groq.time = types.SimpleNamespace(sleep=FakeGroq.slept.append)
-    restore_after.append(lambda: setattr(groq, "time", real_time))
+    # --- and its clock, so pacing and rate limits take no real time
+    real_now, real_sleep = groq._now, groq._sleep
+    groq._now = Clock.monotonic
+    groq._sleep = Clock.sleep
+    restore_after.append(lambda: setattr(groq, "_now", real_now))
+    restore_after.append(lambda: setattr(groq, "_sleep", real_sleep))
 
     real_limits = (queue.SHORT_LIMIT_SECONDS, queue.LONG_LIMIT_SECONDS)
 
@@ -331,6 +391,7 @@ def run():
 
     def fresh():
         FakeOllama.calls.clear()
+        FakeOllama.bodies.clear()
         FakeOllama.answers.clear()
         FakeOllama.builder = staticmethod(smart_answer).__func__
         FakeOllama.status = 200
@@ -338,12 +399,17 @@ def run():
         FakeOllama.hook = None
         FakeGroq.calls.clear()
         FakeGroq.replies.clear()
-        FakeGroq.slept.clear()
+        FakeGroq.times.clear()
+        Clock.reset()
+        groq.clear_window()
         parser_calls.clear()
         FakeRedis.up = True
         settings.summary_provider = "local"
         settings.groq_api_key = SecretStr("")
         settings.groq_model = ""
+        # Off by default here, so a check that is not about pacing never
+        # waits; the pacing checks set it themselves.
+        settings.groq_tokens_per_minute = 0
         settings.qwen_model = OLLAMA_MODEL
         settings.ollama_url = OLLAMA_URL
 
@@ -409,6 +475,47 @@ def run():
         ], page=2),
     ]
 
+    # Only two of the four fields have a section anywhere in this paper.
+    THIN_SECTIONS = [
+        section("Abstract", [
+            "This paper studies papers that are missing whole sections.",
+        ]),
+        section("2 Method", [
+            "We counted which of the four fields had a section at all.",
+        ], page=2),
+    ]
+
+    # Four sentences a section, so the anchor caps can be reached.
+    WIDE_SECTIONS = [
+        section("Abstract", [
+            f"Abstract sentence number {n} about wide papers." for n in range(4)
+        ]),
+        section("1 Introduction", [
+            f"Introduction sentence number {n} on the matter."
+            for n in range(4)
+        ]),
+        section("2 Method", [
+            f"Method sentence number {n} describing the work."
+            for n in range(4)
+        ], page=2),
+        section("3 Results", [
+            f"Result sentence number {n} with a measurement."
+            for n in range(4)
+        ], page=3),
+        section("4 Limitations", [
+            f"Limitation sentence number {n} stated plainly."
+            for n in range(4)
+        ], page=4),
+    ]
+
+    # Nothing here feeds any field, which is the only case still read
+    # straight through.
+    BLIND_SECTIONS = [
+        section("Acknowledgements", [filler("gratitude", 40)]),
+        section("Notation", [filler("symbol", 40) for _ in range(8)]),
+        section("Appendix", [filler("detail", 40) for _ in range(8)], page=2),
+    ]
+
     def make_paper(clerk, project_id, title, *, sections=None,
                    abstract=None, pages=4, paper_hash=None, status="ready"):
         """A saved paper, with passages written straight in."""
@@ -471,6 +578,17 @@ def run():
                 ).scalars().all()
             )
 
+    def rows_of(paper_id):
+        with session.SessionLocal() as db:
+            return passages.current(db, paper_id)
+
+    def predicts():
+        """What each call asked the local model to write, in order."""
+        return [
+            body.get("options", {}).get("num_predict")
+            for body in FakeOllama.bodies
+        ]
+
     def ask(project_id, paper_id, level, user=A, force=False):
         reply = Response(status_code=202)
         with session.SessionLocal() as db:
@@ -521,6 +639,12 @@ def run():
                               sections=INJECTION_SECTIONS, pages=2)
         theirs_paper = make_paper(B, theirs.id, "Their Paper",
                                   sections=OTHER_SECTIONS)
+        thin = make_paper(A, mine.id, "Half A Paper",
+                          sections=THIN_SECTIONS, pages=2)
+        wide = make_paper(A, mine.id, "A Wide Paper",
+                          sections=WIDE_SECTIONS)
+        blind = make_paper(A, mine.id, "No Headings At All",
+                           sections=BLIND_SECTIONS, pages=40)
 
         # ------------------------------------------------------ the chunker
         fresh()
@@ -591,10 +715,59 @@ def run():
               and chunker.role_of("4 Discussion and Limitations")
               == "limitations"
               and chunker.role_of("Acknowledgements") is None)
-        with session.SessionLocal() as db:
-            note = chunker.sections_note(passages.current(db, ready))
+        check("numbering in a heading never hides its meaning",
+              chunker.role_of("3.2 Model Architecture") == "methodology"
+              and chunker.role_of("4.1 EXPERIMENTS") == "results"
+              and chunker.role_of("  5  Conclusion  ") == "limitations")
+        check("a short summary is written from three sections",
+              chunker.is_brief("Abstract")
+              and chunker.is_brief("1 Introduction")
+              and chunker.is_brief("5 Conclusion")
+              and not chunker.is_brief("2 Method")
+              and not chunker.is_brief(None))
+        check("a paper with no usable heading is recognized as such",
+              chunker.recognized(many) is True
+              and chunker.recognized(
+                  [Fake("p0000-abababab", "x", "Acknowledgements")]) is False)
+
+        roles = chunker.by_role(
+            [Fake("p0000-abababab", "a", "Abstract"),
+             Fake("p0001-abababab", "b", "2 Method"),
+             Fake("p0002-abababab", "c", "Acknowledgements")])
+        check("a field with no section is absent, not empty",
+              set(roles) == {"problem", "methodology"}
+              and [row.passage_id for row in roles["problem"]]
+              == ["p0000-abababab"])
+
+        over_cap = chunker.fit(many, 100)
+        check("a selection over the cap is cut to whole sentences",
+              0 < len(over_cap) < len(many)
+              and chunker.total_tokens(over_cap) <= 100 + each
+              and all(line.startswith("[p")
+                      for line in chunker.body(over_cap).split("\n")))
+        check("a selection inside the cap is left alone",
+              chunker.fit(many[:2], 10_000) == many[:2]
+              and chunker.fit([], 10) == [])
+
+        mixed = (
+            [Fake(f"a{n:04d}-abababab", filler("alpha", 40), "Abstract")
+             for n in range(10)]
+            + [Fake(f"b{n:04d}-abababab", filler("beta", 10), "1 Introduction")
+               for n in range(4)]
+        )
+        trimmed = chunker.fit(mixed, 200)
+        check("each section is cut in proportion, none dropped entirely",
+              any(row.section == "Abstract" for row in trimmed)
+              and any(row.section == "1 Introduction" for row in trimmed)
+              and len(trimmed) < len(mixed))
+
+        note = chunker.sections_note(rows_of(ready))
         check("the prompt is told which sections the paper has",
               "methodology: 2 Method" in note and "problem: Abstract" in note)
+        shown = chunker.shown_note(rows_of(ready)[:4])
+        check("a targeted call is told exactly what it was shown",
+              "Abstract" in shown and "1 Introduction" in shown
+              and "2 Method" not in shown)
 
         # ---------------------------------------------------- the validator
         with session.SessionLocal() as db:
@@ -634,10 +807,10 @@ def run():
               bad is None and any("needs at least one anchor" in message
                                   for message in errors))
 
-        thin = json.dumps({"summary_text": "x",
-                           "source_anchors": [sorted(mine_anchors)[0]]})
+        thin_answer = json.dumps({"summary_text": "x",
+                                  "source_anchors": [sorted(mine_anchors)[0]]})
         bad, errors = validator.validate(
-            thin, level="structured", mode="full_text",
+            thin_answer, level="structured", mode="full_text",
             known_anchors=mine_anchors)
         check("a structured full text summary needs problem and methodology",
               bad is None
@@ -710,41 +883,190 @@ def run():
         check("the prompt carries no key and no address",
               GROQ_KEY not in prompt and "http" not in prompt)
 
-        # --------------------------------------------------- a long paper
+        # --------------------------------------------- the targeted path
+        check("the prompt version changed with the new logic",
+              prompts.PROMPT_VERSION == "sum-2"
+              and prompts.PROMPT_VERSION != "sum-1")
+
+        paper_rows = rows_of(ready)
+        brief_ids = [row.passage_id for row in paper_rows
+                     if chunker.is_brief(row.section)]
+        rest_ids = [row.passage_id for row in paper_rows
+                    if not chunker.is_brief(row.section)]
+        buckets = chunker.by_role(paper_rows)
+
+        for level, allowance in (("tldr", 250), ("overview", 500)):
+            fresh()
+            clear_summaries(ready, level)
+            payload, _ = generate(mine.id, ready, level, a_id)
+            only = FakeOllama.calls[0]
+            check(f"a {level} is one call and nothing more",
+                  len(FakeOllama.calls) == 1)
+            check(f"a {level} sees the abstract and introduction only",
+                  all(anchor in only for anchor in brief_ids)
+                  and not any(anchor in only for anchor in rest_ids))
+            check(f"a {level} is told which sections it was shown",
+                  "Abstract" in only and "1 Introduction" in only
+                  and "2 Method" not in only)
+            check(f"a {level} asks for {allowance} tokens and no more",
+                  predicts() == [allowance])
+            check(f"a {level} claims none of the four fields",
+                  payload["problem"] is None
+                  and payload["methodology"] is None
+                  and payload["results"] is None
+                  and payload["limitations"] is None)
+
+        fresh()
+        clear_summaries(ready, "structured")
+        payload, _ = generate(mine.id, ready, "structured", a_id)
+        calls = list(FakeOllama.calls)
+        check("a structured summary is four field calls and one to write up",
+              len(calls) == 5)
+        check("each kind of call asks for its own number of tokens",
+              predicts() == [350, 350, 350, 350, 250])
+
+        targeted = True
+        for index, role in enumerate(validator.FIELDS):
+            own = {row.passage_id for row in buckets[role]}
+            others = {row.passage_id for row in paper_rows} - own
+            if not all(anchor in calls[index] for anchor in own):
+                targeted = False
+            if any(anchor in calls[index] for anchor in others):
+                targeted = False
+        check("each field call sees its own sections and no others", targeted)
+        check("each field call asks only its own question",
+              prompts.FIELD_QUESTIONS["methodology"] in calls[1]
+              and prompts.FIELD_QUESTIONS["results"] not in calls[1])
+        check("the call that writes it up sees no paper text at all",
+              prompts.FINDINGS_START in calls[4]
+              and not ANCHOR_PATTERN.findall(calls[4]))
+        check("a structured summary never takes the fallback path",
+              not any("taking notes" in call for call in calls)
+              and not any("merging notes" in call for call in calls))
+        check("every field it claims is supported by its own passages",
+              payload["problem"] and payload["methodology"]
+              and payload["results"] and payload["limitations"]
+              and payload["incomplete_fields"] == []
+              and all(anchor in mine_anchors
+                      for anchor in payload["source_anchors"]))
+
+        check("each kind of call has its own answer allowance",
+              provider.max_tokens(provider.CALL_TLDR) == 250
+              and provider.max_tokens(provider.CALL_OVERVIEW) == 500
+              and provider.max_tokens(provider.CALL_FIELD) == 350
+              and provider.max_tokens(provider.CALL_FINAL) == 250
+              and len({provider.max_tokens(kind) for kind in (
+                  provider.CALL_TLDR, provider.CALL_OVERVIEW,
+                  provider.CALL_FIELD)}) == 3)
+
+        # a field with no section of its own
         fresh()
         FakeRedis.store.clear()
-        long_sections = [
-            section("Abstract", [filler("question", 40)]),
-            section("2 Method", [filler("procedure", 40) for _ in range(8)]),
-            section("3 Results", [filler("measurement", 40) for _ in range(8)]),
-        ]
-        long_paper = make_paper(A, mine.id, "A Long Paper",
-                                sections=long_sections, pages=40)
+        payload, _ = generate(mine.id, thin, "structured", a_id)
+        check("a field with no matching section is marked incomplete",
+              sorted(payload["incomplete_fields"])
+              == ["limitations", "results"]
+              and payload["results"] is None
+              and payload["limitations"] is None
+              and payload["problem"] and payload["methodology"])
+        check("and no call is made for a field the paper cannot support",
+              len(FakeOllama.calls) == 3
+              and predicts() == [350, 350, 250])
 
+        # anchors a field was not shown, and anchors that are not the paper's
+        fresh()
+        clear_summaries(ready, "structured")
+        FakeOllama.answers.append(canned([foreign]))
+        payload, _ = generate(mine.id, ready, "structured", a_id)
+        problem_ids = [row.passage_id for row in buckets["problem"]]
+        check("a field's foreign anchor is dropped",
+              foreign not in payload["source_anchors"])
+        check("and the first passages it was shown stand in instead",
+              payload["problem"]
+              and problem_ids[0] in payload["source_anchors"]
+              and problem_ids[1] in payload["source_anchors"]
+              and payload["source_anchors"][0] in problem_ids)
+
+        fresh()
+        clear_summaries(ready, "structured")
+        method_anchor = [row.passage_id for row in buckets["methodology"]][0]
+        FakeOllama.answers.append(canned([method_anchor]))
+        payload, _ = generate(mine.id, ready, "structured", a_id)
+        check("an anchor from a section that field was not shown is dropped",
+              payload["source_anchors"][0] in problem_ids)
+
+        # the anchor caps
+        fresh()
+        FakeRedis.store.clear()
+        FakeOllama.builder = staticmethod(cite_all).__func__
+        payload, _ = generate(mine.id, wide, "tldr", a_id)
+        check("a short summary keeps at most six anchors",
+              len(payload["source_anchors"])
+              == summarizer.ANCHOR_CAPS["tldr"] == 6)
+
+        fresh()
+        FakeRedis.store.clear()
+        FakeOllama.builder = staticmethod(cite_all).__func__
+        payload, _ = generate(mine.id, wide, "structured", a_id)
+        check("a structured summary keeps at most ten",
+              len(payload["source_anchors"])
+              == summarizer.ANCHOR_CAPS["structured"] == 10)
+        check("the caps keep whole anchors of this paper, in order",
+              len(set(payload["source_anchors"]))
+              == len(payload["source_anchors"])
+              and all(anchor in {row.passage_id for row in rows_of(wide)}
+                      for anchor in payload["source_anchors"]))
+
+        # nothing supported at all
+        fresh()
+        clear_summaries(ready, "structured")
+        FakeOllama.builder = staticmethod(no_json).__func__
+        failed = None
+        try:
+            generate(mine.id, ready, "structured", a_id)
+        except summarizer.SummaryError as error:
+            failed = error
+        check("a structured summary with nothing supported fails",
+              failed is not None
+              and failed.code == "invalid_output"
+              and failed.retryable is False)
+        check("it tried each field once and repaired it once, then stopped",
+              len(FakeOllama.calls) == 8)
+        check("the invalid answer was not stored",
+              not any(row.level == "structured"
+                      for row in summaries_of(ready)))
+
+        # ----------------------------------- the fallback: no headings
+        fresh()
+        FakeRedis.store.clear()
         was = (chunker.WINDOW_TOKENS, chunker.OVERLAP_TOKENS,
                chunker.INPUT_TOKEN_CAP)
         chunker.WINDOW_TOKENS = 100
         chunker.OVERLAP_TOKENS = 20
         chunker.INPUT_TOKEN_CAP = 150
         try:
-            payload, _ = generate(mine.id, long_paper, "structured", a_id)
+            payload, _ = generate(mine.id, blind, "structured", a_id)
             calls = list(FakeOllama.calls)
         finally:
             (chunker.WINDOW_TOKENS, chunker.OVERLAP_TOKENS,
              chunker.INPUT_TOKEN_CAP) = was
 
-        with session.SessionLocal() as db:
-            long_anchors = passages.known_ids(db, long_paper)
-        check("a paper over the input cap is read in windows",
+        blind_anchors = {row.passage_id for row in rows_of(blind)}
+        check("a paper with no headings is still read in windows",
               sum(1 for call in calls if "taking notes" in call) > 1)
         check("the notes are merged before the final answer",
               any("merging notes" in call for call in calls)
               and sum(1 for call in calls
                       if "writing the summary" in call) == 1)
-        check("the long paper still keeps its own anchors",
+        check("the fallback keeps that paper's own anchors",
               payload["source_anchors"]
-              and all(anchor in long_anchors
+              and all(anchor in blind_anchors
                       for anchor in payload["source_anchors"]))
+        check("and the summary says it was read straight through",
+              payload["summary_text"].startswith(prompts.NO_SECTIONS_LABEL))
+        check("the fallback still obeys the anchor cap",
+              len(payload["source_anchors"])
+              <= summarizer.ANCHOR_CAPS["structured"])
 
         # ------------------------------------------------- the repair pass
         fresh()
@@ -779,26 +1101,6 @@ def run():
               and "methodology" in payload["incomplete_fields"]
               and payload["summary_text"])
 
-        fresh()
-        FakeRedis.store.clear()
-        clear_summaries(ready)
-        FakeOllama.answers.extend([
-            canned([foreign]),
-            canned([foreign]),
-        ])
-        failed = None
-        try:
-            generate(mine.id, ready, "structured", a_id)
-        except summarizer.SummaryError as error:
-            failed = error
-        check("a structured summary that cannot be supported fails",
-              failed is not None
-              and failed.code == "invalid_output"
-              and failed.retryable is False
-              and len(FakeOllama.calls) == 2)
-        check("the invalid answer was not stored",
-              not any(row.level == "structured" for row in summaries_of(ready)))
-
         # ------------------------------------------------- abstract only
         fresh()
         FakeRedis.store.clear()
@@ -818,6 +1120,7 @@ def run():
         check("the abstract prompt says the full text is missing",
               "only" in FakeOllama.calls[0].casefold()
               and "abstract" in FakeOllama.calls[0].casefold())
+        check("an abstract call asks for 250 tokens", predicts() == [250])
 
         refused = None
         try:
@@ -845,7 +1148,9 @@ def run():
               < FakeOllama.calls[0].index(prompts.TEXT_END))
         check("a paper cannot close the fence itself",
               prompts.TEXT_END not in prompts.fence(
-                  f"before {prompts.TEXT_END} after"))
+                  f"before {prompts.TEXT_END} after")
+              and prompts.FINDINGS_END not in prompts.fence(
+                  f"before {prompts.FINDINGS_END} after"))
 
         # ------------------------------------------------------- the cache
         fresh()
@@ -916,6 +1221,16 @@ def run():
               provider.name() == "local" and provider.label() == "local"
               and provider.model() == OLLAMA_MODEL
               and provider.provider_model() == f"local:{OLLAMA_MODEL}")
+        check("the backup is off unless it is asked for by name",
+              Settings.model_fields["summary_provider"].default == "local"
+              and Settings.model_fields["groq_tokens_per_minute"].default
+              == 6000)
+        settings.summary_provider = "groqish"
+        check("only the exact word groq turns the backup on",
+              provider.name() == "local")
+        settings.summary_provider = ""
+        check("and an empty setting means the local model too",
+              provider.name() == "local")
 
         settings.summary_provider = "groq"
         check("the backup is labelled as a backup",
@@ -952,6 +1267,9 @@ def run():
               and FakeGroq.calls[0]["temperature"] == 0
               and FakeGroq.calls[0]["response_format"]
               == {"type": "json_object"})
+        check("a backup call asks for the tokens its kind allows",
+              FakeGroq.calls[0]["max_tokens"]
+              == provider.max_tokens(provider.CALL_OVERVIEW))
 
         FakeGroq.calls.clear()
         FakeGroq.replies.extend([
@@ -966,33 +1284,181 @@ def run():
               and "response_format" not in FakeGroq.calls[1]
               and "summary_text" in answer)
 
-        FakeGroq.calls.clear()
+        # ------------------------------------------------ the backup's pacing
+        fresh()
+        settings.summary_provider = "groq"
+        settings.groq_api_key = SecretStr(GROQ_KEY)
+        settings.groq_model = GROQ_MODEL
+        settings.groq_tokens_per_minute = 1000
+
+        paced_prompt = "x" * 400
+        one_call = groq.estimate_tokens(
+            paced_prompt, provider.max_tokens(provider.CALL_OVERVIEW))
+        check("a call costs its prompt plus the answer it allows for",
+              one_call == 100 + 500
+              and groq.estimate_tokens("", 0) == 0)
+
+        for _ in range(3):
+            FakeGroq.replies.append((200, GROQ_BODY, {}))
+            provider.generate(paced_prompt, 5.0, provider.CALL_OVERVIEW)
+
+        check("the backup never sends more than its allowance in a minute",
+              len(FakeGroq.times) == 3
+              and worst_minute(FakeGroq.times, one_call) <= 1000)
+        check("a call that does not fit waits for the window to roll on",
+              FakeGroq.times[1] - FakeGroq.times[0] >= groq.WINDOW_SECONDS
+              and FakeGroq.times[2] - FakeGroq.times[1]
+              >= groq.WINDOW_SECONDS)
+        check("the waiting is done in slices of at most a second",
+              Clock.slept
+              and all(piece <= groq.SLICE_SECONDS for piece in Clock.slept))
+        check("what has been sent is remembered for a minute and no longer",
+              groq.window_total(Clock.now) == one_call
+              and groq.window_total(Clock.now + 61.0) == 0)
+
+        # pacing off
+        fresh()
+        settings.summary_provider = "groq"
+        settings.groq_api_key = SecretStr(GROQ_KEY)
+        settings.groq_model = GROQ_MODEL
+        settings.groq_tokens_per_minute = 0
+        for _ in range(3):
+            FakeGroq.replies.append((200, GROQ_BODY, {}))
+            provider.generate(paced_prompt, 5.0, provider.CALL_OVERVIEW)
+        check("an allowance of zero turns the pacing off",
+              len(FakeGroq.times) == 3 and Clock.slept == [])
+
+        # pacing stops for a cancelled job
+        fresh()
+        settings.summary_provider = "groq"
+        settings.groq_api_key = SecretStr(GROQ_KEY)
+        settings.groq_model = GROQ_MODEL
+        settings.groq_tokens_per_minute = 1000
+        FakeGroq.replies.append((200, GROQ_BODY, {}))
+        provider.generate(paced_prompt, 5.0, provider.CALL_OVERVIEW)
+
+        asked_guard = []
+
+        def stopping():
+            asked_guard.append(True)
+            if len(asked_guard) > 3:
+                raise Stop
+            return None
+
+        stopped = None
+        try:
+            provider.generate(
+                paced_prompt, 5.0, provider.CALL_OVERVIEW, stopping)
+        except Stop:
+            stopped = True
+        check("pacing stops as soon as the job is cancelled",
+              stopped is True
+              and len(FakeGroq.times) == 1
+              and len(Clock.slept) == 3)
+
+        # a wait the job cannot afford
+        fresh()
+        settings.summary_provider = "groq"
+        settings.groq_api_key = SecretStr(GROQ_KEY)
+        settings.groq_model = GROQ_MODEL
+        settings.groq_tokens_per_minute = 1000
+        FakeGroq.replies.append((200, GROQ_BODY, {}))
+        provider.generate(paced_prompt, 5.0, provider.CALL_OVERVIEW)
+        short = None
+        try:
+            provider.generate(
+                paced_prompt, 5.0, provider.CALL_OVERVIEW, lambda: 5.0)
+        except provider.ProviderError as error:
+            short = error
+        check("a wait longer than the job has left fails, retryably",
+              short is not None
+              and short.code == "rate_limited"
+              and short.retryable is True
+              and len(FakeGroq.times) == 1
+              and Clock.slept == [])
+        check("and says so without naming a key, an address or a header",
+              GROQ_KEY not in short.message
+              and "http" not in short.message.casefold()
+              and "bearer" not in short.message.casefold())
+
+        # ---------------------------------------------------- a rate limit
+        fresh()
+        settings.summary_provider = "groq"
+        settings.groq_api_key = SecretStr(GROQ_KEY)
+        settings.groq_model = GROQ_MODEL
         FakeGroq.replies.extend([
             (429, {"error": "slow down"}, {"Retry-After": "2"}),
             (200, GROQ_BODY, {}),
         ])
         answer = provider.generate("anything", 5.0)
-        check("a rate limit is waited out once and then works",
-              len(FakeGroq.calls) == 2 and FakeGroq.slept == [2.0]
+        check("a rate limit is waited out and then works",
+              len(FakeGroq.calls) == 2
+              and sum(Clock.slept) == 2.0
+              and all(piece <= groq.SLICE_SECONDS for piece in Clock.slept)
               and "summary_text" in answer)
 
-        FakeGroq.calls.clear()
-        FakeGroq.slept.clear()
-        FakeGroq.replies.extend([
-            (429, {"error": "slow down"}, {"Retry-After": "900"}),
-            (429, {"error": "slow down"}, {"Retry-After": "900"}),
-        ])
+        fresh()
+        settings.summary_provider = "groq"
+        settings.groq_api_key = SecretStr(GROQ_KEY)
+        settings.groq_model = GROQ_MODEL
+        FakeGroq.replies.extend(
+            [(429, {"error": "slow down"}, {"Retry-After": "900"})] * 4)
         limited = None
         try:
             provider.generate("anything", 5.0)
         except provider.ProviderError as error:
             limited = error
-        check("a second rate limit gives up and can be retried later",
-              limited is not None and limited.code == "rate_limited"
+        check("a rate limit is tried three times and then given up on",
+              limited is not None
+              and limited.code == "rate_limited"
               and limited.retryable is True
-              and len(FakeGroq.calls) == 2)
-        check("the wait never exceeds twenty seconds",
-              FakeGroq.slept == [groq.RETRY_AFTER_CEILING])
+              and groq.MAX_RATE_RETRIES == 3
+              and len(FakeGroq.calls) == 4)
+        check("no single wait runs past sixty seconds",
+              groq.RETRY_AFTER_CEILING == 60.0
+              and sum(Clock.slept) == 3 * 60.0
+              and max(Clock.slept) <= groq.SLICE_SECONDS)
+
+        fresh()
+        settings.summary_provider = "groq"
+        settings.groq_api_key = SecretStr(GROQ_KEY)
+        settings.groq_model = GROQ_MODEL
+        FakeGroq.replies.append(
+            (429, {"error": "slow down"}, {"Retry-After": "nonsense"}))
+        FakeGroq.replies.append((200, GROQ_BODY, {}))
+        provider.generate("anything", 5.0)
+        check("a reply with no usable Retry-After waits the default",
+              sum(Clock.slept) == groq.RETRY_AFTER_DEFAULT)
+
+        # --------------------------------------------- what a failure says
+        fresh()
+        settings.summary_provider = "groq"
+        settings.groq_api_key = SecretStr(GROQ_KEY)
+        settings.groq_model = GROQ_MODEL
+        FakeGroq.replies.append((404, {"error": "no such model here"}, {}))
+        missing = None
+        try:
+            provider.generate("anything", 5.0)
+        except provider.ProviderError as error:
+            missing = error
+        check("a refusal says which status came back",
+              missing is not None
+              and missing.code == "provider_refused"
+              and missing.retryable is False
+              and "(HTTP 404)" in missing.message)
+
+        FakeGroq.calls.clear()
+        FakeGroq.replies.append((503, {"error": "unavailable"}, {}))
+        unreachable = None
+        try:
+            provider.generate("anything", 5.0)
+        except provider.ProviderError as error:
+            unreachable = error
+        check("so does a service that could not be reached",
+              unreachable is not None
+              and unreachable.code == "provider_unavailable"
+              and unreachable.retryable is True
+              and "(HTTP 503)" in unreachable.message)
 
         FakeGroq.calls.clear()
         FakeGroq.replies.append((401, {"error": "bad key"}, {}))
@@ -1002,17 +1468,40 @@ def run():
         except provider.ProviderError as error:
             rejected = error
         check("a refused key is not retried",
-              rejected is not None and rejected.retryable is False)
-        check("no failure message carries the key, the address or a header",
+              rejected is not None and rejected.retryable is False
+              and "(HTTP 401)" in rejected.message)
+        check("a status number is the only detail a message ever carries",
               all(
                   GROQ_KEY not in str(message)
                   and "api.groq.com" not in str(message)
                   and "Authorization" not in str(message)
                   and "Bearer" not in str(message)
+                  and "no such model here" not in str(message)
+                  and "bad key" not in str(message)
                   for message in (
-                      limited.message, rejected.message, refused.message,
+                      limited.message, rejected.message, missing.message,
+                      unreachable.message, short.message,
                   )
               ))
+
+        # ------------------------------------------- the input allowance
+        settings.summary_provider = "groq"
+        settings.groq_tokens_per_minute = 6000
+        check("the backup's input is cut to what its key may send a minute",
+              provider.input_cap(provider.CALL_TLDR)
+              == 6000 - 250 - provider.GROQ_INPUT_MARGIN
+              and provider.input_cap(provider.CALL_TLDR)
+              < chunker.INPUT_TOKEN_CAP)
+        settings.groq_tokens_per_minute = 600
+        check("and never below what is worth sending at all",
+              provider.input_cap(provider.CALL_FIELD)
+              == provider.GROQ_MIN_INPUT)
+        fresh()
+        check("the local model is bounded by its own context instead",
+              provider.input_cap(provider.CALL_TLDR)
+              == chunker.INPUT_TOKEN_CAP
+              and provider.input_cap(provider.CALL_FIELD)
+              == chunker.INPUT_TOKEN_CAP)
 
         # the backup never stands in for the local model on its own
         fresh()
@@ -1090,10 +1579,10 @@ def run():
             waiting = queue.enqueue(db, a_id, mine.id, ready,
                                     queue.SUMMARIZE, level="structured")
         from app.api import jobs as jobs_api
-        stopped = with_db(jobs_api.cancel_job, clerk_user_id=A,
-                          job_id=waiting.id)
+        stopped_job = with_db(jobs_api.cancel_job, clerk_user_id=A,
+                              job_id=waiting.id)
         check("a queued summarize job can be cancelled",
-              stopped.state == "cancelled")
+              stopped_job.state == "cancelled")
         check("a cancelled job is never picked up",
               queue.run_once() is False and not FakeOllama.calls)
 

@@ -6,7 +6,16 @@ manual, clearly labelled backup, chosen only by SUMMARY_PROVIDER in the
 environment and never reached for automatically when the local model is
 unhappy.
 
-Only one generation runs at a time. The lock is the one the query
+Every call says what kind of call it is, and the kind decides how many
+tokens the answer may use. A TLDR does not need the room a whole
+structured summary does, and asking for less is most of why a summary now
+takes a fraction of the time it did.
+
+The input allowance is also asked for by kind, because the backup's
+per-minute allowance is the real limit there: there is no point building a
+prompt the key could never send in one minute.
+
+Only one local generation runs at a time. The lock is the one the query
 decomposer already uses, so a summary and a search never ask the local
 model to work at once.
 """
@@ -45,7 +54,37 @@ CALL_FLOOR_SECONDS = 5.0
 # How long to wait for the shared lock before giving up.
 LOCK_WAIT_SECONDS = 60.0
 
-NUM_PREDICT = 1200
+# ---------------------------------------------------------- the call kinds
+
+CALL_TLDR = "tldr"
+CALL_OVERVIEW = "overview"
+CALL_FIELD = "field"
+CALL_FINAL = "final"
+CALL_ABSTRACT = "abstract"
+# Only used on the fallback path, for a paper with no sections at all.
+CALL_MAP = "map"
+CALL_REDUCE = "reduce"
+CALL_COMBINE = "combine"
+
+DEFAULT_CALL = CALL_OVERVIEW
+
+# How many tokens each kind of answer may use. These replace the single
+# allowance every call used to share.
+MAX_TOKENS = {
+    CALL_TLDR: 250,
+    CALL_OVERVIEW: 500,
+    CALL_FIELD: 350,
+    CALL_FINAL: 250,
+    CALL_ABSTRACT: 250,
+    CALL_MAP: 400,
+    CALL_REDUCE: 400,
+    CALL_COMBINE: 700,
+}
+
+# Room left for the model's own framing when the backup's whole allowance
+# has to cover one call, and the least input worth sending at all.
+GROQ_INPUT_MARGIN = 200
+GROQ_MIN_INPUT = 600
 
 
 class ProviderError(RuntimeError):
@@ -94,6 +133,27 @@ def configured() -> bool:
     return bool(model().strip())
 
 
+def max_tokens(kind: str = DEFAULT_CALL) -> int:
+    """How long this kind of answer may be."""
+    return MAX_TOKENS.get(kind, MAX_TOKENS[DEFAULT_CALL])
+
+
+def input_cap(kind: str = DEFAULT_CALL) -> int:
+    """How much paper text one call of this kind may carry.
+
+    The local model is bounded by its context. The backup is bounded by
+    what its key may send in a minute, which on a free key is the far
+    smaller number, so a prompt is cut to fit that instead.
+    """
+    cap = int(chunker.INPUT_TOKEN_CAP)
+    if name() == GROQ:
+        allowance = groq.tokens_per_minute()
+        if allowance > 0:
+            room = allowance - max_tokens(kind) - GROQ_INPUT_MARGIN
+            cap = max(GROQ_MIN_INPUT, min(cap, room))
+    return cap
+
+
 def call_timeout(remaining: float) -> float:
     """How long one call may take, given what the job has left."""
     if remaining is None:
@@ -101,7 +161,7 @@ def call_timeout(remaining: float) -> float:
     return max(min(float(remaining), CALL_CEILING_SECONDS), CALL_FLOOR_SECONDS)
 
 
-def _local(prompt: str, timeout: float) -> str:
+def _local(prompt: str, timeout: float, kind: str) -> str:
     lock = decompose._generating
     if not lock.acquire(timeout=min(LOCK_WAIT_SECONDS, max(timeout, 1.0))):
         raise ProviderError(BUSY, retryable=True)
@@ -111,7 +171,7 @@ def _local(prompt: str, timeout: float) -> str:
             prompt=prompt,
             schema=prompts.ANSWER_SCHEMA,
             timeout=timeout,
-            num_predict=NUM_PREDICT,
+            num_predict=max_tokens(kind),
             num_ctx=chunker.CONTEXT_TOKENS,
         )
     except LocalOnlyError:
@@ -125,17 +185,32 @@ def _local(prompt: str, timeout: float) -> str:
     return str(payload.get("response") or "")
 
 
-def _groq(prompt: str, timeout: float) -> str:
+def _groq(prompt: str, timeout: float, kind: str, guard) -> str:
     try:
-        return groq.generate(prompt, timeout=timeout, max_tokens=NUM_PREDICT)
+        return groq.generate(
+            prompt,
+            timeout=timeout,
+            max_tokens=max_tokens(kind),
+            guard=guard,
+        )
     except groq.GroqError as error:
         raise ProviderError(
             error.code, retryable=error.retryable, message=error.message
         ) from None
 
 
-def generate(prompt: str, timeout: float) -> str:
-    """One answer, from whichever provider is configured."""
+def generate(
+    prompt: str,
+    timeout: float,
+    kind: str = DEFAULT_CALL,
+    guard=None,
+) -> str:
+    """One answer, from whichever provider is configured.
+
+    `guard` is only used by the backup, whose pacing may have to wait: it
+    raises if the job has been cancelled or has run out of time, and
+    returns the seconds the job has left.
+    """
     if not configured():
         raise ProviderError(
             NOT_CONFIGURED,
@@ -147,5 +222,5 @@ def generate(prompt: str, timeout: float) -> str:
             ),
         )
     if name() == GROQ:
-        return _groq(prompt, timeout)
-    return _local(prompt, timeout)
+        return _groq(prompt, timeout, kind, guard)
+    return _local(prompt, timeout, kind)
