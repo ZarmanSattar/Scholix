@@ -370,12 +370,42 @@ def _final_summary(db: Session, budget, supported: list) -> str:
     return text[: validator.MAX_SUMMARY_CHARS].strip()
 
 
+def _shared_anchors(cited: dict, cap: int) -> list:
+    """The anchors a structured summary keeps, shared between its fields.
+
+    The fields take turns, one anchor each, until the cap is reached, so
+    the first fields cannot use it all up and leave the last ones with
+    nothing to open. An anchor another field already took is passed over
+    for that field's next one. The turns only decide what is kept: the
+    list itself comes back in field order, each field's anchors in the
+    order the model cited them.
+    """
+    waiting = {
+        role: iter(cited[role]) for role in validator.FIELDS if cited.get(role)
+    }
+    kept: dict = {role: [] for role in waiting}
+    taken: set = set()
+
+    while waiting and len(taken) < cap:
+        for role in list(waiting):
+            if len(taken) >= cap:
+                break
+            anchor = next((a for a in waiting[role] if a not in taken), None)
+            if anchor is None:
+                del waiting[role]
+                continue
+            taken.add(anchor)
+            kept[role].append(anchor)
+
+    return [anchor for own in kept.values() for anchor in own]
+
+
 def _structured(db: Session, budget, rows: list) -> validator.Result:
     """Up to four small calls, one per field, then one to write it up."""
     buckets = chunker.by_role(rows)
 
     values: dict = {}
-    anchors: list = []
+    anchors: dict = {}
 
     for role in validator.FIELDS:
         own = buckets.get(role)
@@ -389,9 +419,7 @@ def _structured(db: Session, budget, rows: list) -> validator.Result:
         values[role] = text
         if text is None:
             continue
-        for anchor in cited:
-            if anchor not in anchors:
-                anchors.append(anchor)
+        anchors[role] = list(dict.fromkeys(cited))
 
     supported = [
         (role, values[role]) for role in validator.FIELDS if values[role]
@@ -416,7 +444,7 @@ def _structured(db: Session, budget, rows: list) -> validator.Result:
         incomplete_fields=[
             role for role in validator.FIELDS if values[role] is None
         ],
-        source_anchors=anchors[: ANCHOR_CAPS[STRUCTURED]],
+        source_anchors=_shared_anchors(anchors, ANCHOR_CAPS[STRUCTURED]),
     )
 
 

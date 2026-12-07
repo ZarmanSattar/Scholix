@@ -997,7 +997,7 @@ def run():
 
         # --------------------------------------------- the targeted path
         check("the prompt version changed with the new logic",
-              prompts.PROMPT_VERSION == "sum-3"
+              prompts.PROMPT_VERSION == "sum-4"
               and prompts.PROMPT_VERSION != "sum-1")
 
         paper_rows = rows_of(ready)
@@ -1128,6 +1128,90 @@ def run():
               == len(payload["source_anchors"])
               and all(anchor in {row.passage_id for row in rows_of(wide)}
                       for anchor in payload["source_anchors"]))
+
+        # the cap is shared between the fields, not used up by the first
+        wide_rows = rows_of(wide)
+        wide_ids = {
+            role: [row.passage_id for row in own]
+            for role, own in chunker.by_role(wide_rows).items()
+        }
+
+        def crowded(cites):
+            """A structured summary whose fields cite exactly these."""
+            fresh()
+            clear_summaries(wide, "structured")
+            FakeOllama.answers.extend(
+                canned(cites[role]) for role in validator.FIELDS)
+            made, _ = generate(mine.id, wide, "structured", a_id)
+            return made["source_anchors"]
+
+        # Problem cites eight and methodology four, so taking the first
+        # ten in field order would leave the other two with none. Problem
+        # cites backwards, to tell the model's order from paper order.
+        cites = {
+            "problem": wide_ids["problem"][::-1],
+            "methodology": wide_ids["methodology"],
+            "results": wide_ids["results"][:3],
+            "limitations": wide_ids["limitations"][:2],
+        }
+        shared = crowded(cites)
+        kept = {
+            role: [anchor for anchor in shared if anchor in wide_ids[role]]
+            for role in validator.FIELDS
+        }
+        check("every supported field keeps an anchor in a crowded summary",
+              len(cites["problem"]) + len(cites["methodology"]) > 10
+              and all(kept[role] for role in validator.FIELDS))
+        check("results and limitations keep at least two of theirs",
+              len(kept["results"]) >= 2 and len(kept["limitations"]) >= 2)
+        check("a crowded summary has ten anchors and no duplicates",
+              len(shared) == 10 and len(set(shared)) == 10)
+        check("the anchors are listed in field order, as each was cited",
+              shared == cites["problem"][:3] + cites["methodology"][:3]
+              + cites["results"][:2] + cites["limitations"][:2])
+        first_ten = [anchor for role in validator.FIELDS
+                     for anchor in cites[role]][:10]
+        check("results is no longer crowded out by the first ten",
+              not set(first_ten) & set(wide_ids["results"])
+              and set(shared) & set(wide_ids["results"]))
+
+        # the same paper without its Results section
+        no_results = make_paper(
+            A, mine.id, "A Wide Paper Without Results",
+            sections=[part for part in WIDE_SECTIONS
+                      if part.name != "3 Results"])
+        gap_ids = {
+            role: [row.passage_id for row in own]
+            for role, own in chunker.by_role(rows_of(no_results)).items()
+        }
+        fresh()
+        FakeOllama.builder = staticmethod(cite_all).__func__
+        payload, _ = generate(mine.id, no_results, "structured", a_id)
+        check("a field with no section takes no turns",
+              payload["incomplete_fields"] == ["results"]
+              and payload["source_anchors"]
+              == gap_ids["problem"][:4] + gap_ids["methodology"][:3]
+              + gap_ids["limitations"][:3])
+
+        # A passage feeds one field only, so two fields cannot really be
+        # shown the same anchor. The rule is checked on the picker itself.
+        check("a shared anchor appears once and the second field moves on",
+              summarizer._shared_anchors(
+                  {"problem": ["a", "b"], "methodology": ["a", "c", "d"]}, 10)
+              == ["a", "b", "c", "d"]
+              and summarizer._shared_anchors(
+                  {"problem": ["a", "b"], "methodology": ["a", "c", "d"]}, 2)
+              == ["a", "c"])
+
+        for level in ("tldr", "overview"):
+            fresh()
+            clear_summaries(wide, level)
+            FakeOllama.builder = staticmethod(cite_all).__func__
+            payload, _ = generate(mine.id, wide, level, a_id)
+            check(f"a {level} still keeps the first six it cited",
+                  payload["source_anchors"]
+                  == chunker.anchors_of(chunker.brief(wide_rows))[:6]
+                  and len(payload["source_anchors"]) == 6)
 
         # nothing supported at all
         fresh()

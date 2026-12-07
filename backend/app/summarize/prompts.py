@@ -17,7 +17,7 @@ and is made again rather than being served from different words.
 """
 import unicodedata
 
-PROMPT_VERSION = "sum-3"
+PROMPT_VERSION = "sum-4"
 
 TEXT_START = "PAPER TEXT START"
 TEXT_END = "PAPER TEXT END"
