@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
+import PaperSummary from "@/components/paper-summary";
+import PaperUpload from "@/components/paper-upload";
 import {
   accessLine,
   authorLine,
@@ -12,6 +14,12 @@ import {
   languageLine,
   safeUrl,
 } from "@/components/search-results";
+import {
+  problemFrom,
+  UNREACHABLE,
+  UNREADABLE,
+  type SummarizerStatus,
+} from "@/lib/paper-api";
 
 export type SavedPaper = {
   id: string;
@@ -42,6 +50,11 @@ export type SavedPaper = {
   }[];
   status: string;
   created_at: string;
+  // Added with the summarizer. An older server that does not send these
+  // leaves them undefined, which reads as "no PDF, nothing running".
+  has_pdf?: boolean;
+  pages?: number | null;
+  latest_job_state?: string | null;
 };
 
 const STATUS_LABELS = new Map<string, string>([
@@ -89,6 +102,13 @@ export default function SavedPapers({
   const [reloads, setReloads] = useState(0);
   const [removing, setRemoving] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
+
+  // What the summarizer can do, asked once for the whole list rather
+  // than once per card.
+  const [summarizer, setSummarizer] = useState<SummarizerStatus | null>(null);
+  const [summarizerProblem, setSummarizerProblem] = useState<string | null>(
+    null,
+  );
 
   const abortRef = useRef<AbortController | null>(null);
   // The project a reply belongs to, so a late answer for the project the
@@ -173,6 +193,60 @@ export default function SavedPapers({
     void start();
     return () => controller.abort();
   }, [fetchPapers, projectId, reloads]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = controller.signal;
+
+    async function readStatus() {
+      const bearer = await token();
+      if (signal.aborted) return;
+      if (!bearer) {
+        setSummarizerProblem(signInFailed());
+        return;
+      }
+
+      let response: Response;
+      try {
+        response = await fetch(`${apiBase}/api/v1/summarizer/status`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${bearer}` },
+          signal,
+        });
+      } catch (caught) {
+        if (signal.aborted || (caught as Error)?.name === "AbortError") return;
+        setSummarizerProblem(UNREACHABLE);
+        return;
+      }
+      if (signal.aborted) return;
+
+      if (!response.ok) {
+        const refused = await problemFrom(response);
+        if (signal.aborted) return;
+        setSummarizerProblem(refused.message);
+        return;
+      }
+
+      try {
+        const read = (await response.json()) as SummarizerStatus;
+        if (signal.aborted) return;
+        setSummarizer(read);
+        setSummarizerProblem(null);
+      } catch {
+        if (signal.aborted) return;
+        setSummarizerProblem(UNREADABLE);
+      }
+    }
+
+    void readStatus();
+    return () => controller.abort();
+  }, [apiBase, token]);
+
+  // Read the list again without emptying it first, so a card that has
+  // just finished its work keeps its place on the page.
+  const refresh = useCallback(() => {
+    setReloads((count) => count + 1);
+  }, []);
 
   async function remove(paperId: string) {
     setConfirming(null);
@@ -370,6 +444,26 @@ export default function SavedPapers({
                     Remove
                   </button>
                 </div>
+
+                <PaperUpload
+                  apiBase={apiBase}
+                  projectId={projectId}
+                  paperId={paper.id}
+                  hasPdf={paper.has_pdf === true}
+                  pages={paper.pages ?? null}
+                  latestJobState={paper.latest_job_state ?? null}
+                  onChanged={refresh}
+                />
+
+                <PaperSummary
+                  apiBase={apiBase}
+                  projectId={projectId}
+                  paperId={paper.id}
+                  paperStatus={paper.status}
+                  hasAbstract={(paper.abstract ?? "").trim() !== ""}
+                  summarizer={summarizer}
+                  summarizerProblem={summarizerProblem}
+                />
               </li>
             );
           })}
