@@ -465,6 +465,19 @@ def run():
     from fastapi import HTTPException, Response
 
     from app.ai import decompose, ranking, vectors
+
+    # The summary cache is stood in for, so account deletion does not need
+    # a real Redis. The vector store already has its own stand-in on
+    # loopback, so it is left exactly as it is.
+    from app.papers import summary_keys as fake_cache
+
+    cleared_summary_keys = []
+    real_reachable = fake_cache.reachable
+    real_delete_keys = fake_cache.delete_user_keys
+    fake_cache.reachable = lambda: True
+    fake_cache.delete_user_keys = lambda user_id: cleared_summary_keys.append(
+        str(user_id)
+    )
     from app.ai.net import LocalOnlyError, require_local_model, require_loopback
     from app.api import ai as ai_api
     from app.api import deletion
@@ -947,6 +960,8 @@ def run():
               "decompose" in app.openapi()["components"]["schemas"]
               ["SearchRequest"]["properties"])
     finally:
+        fake_cache.reachable = real_reachable
+        fake_cache.delete_user_keys = real_delete_keys
         settings.database_url = REAL_URL
 
 

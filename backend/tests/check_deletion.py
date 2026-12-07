@@ -98,6 +98,24 @@ def run():
         lambda: setattr(fake_vectors, "delete_user", real_delete_user)
     )
 
+    # Their cached summaries go the same way, so no real Redis is needed
+    # either, running or not.
+    from app.papers import summary_keys as fake_cache
+
+    cleared_summary_keys = []
+    real_reachable = fake_cache.reachable
+    real_delete_keys = fake_cache.delete_user_keys
+    fake_cache.reachable = lambda: True
+    fake_cache.delete_user_keys = lambda user_id: cleared_summary_keys.append(
+        str(user_id)
+    )
+    restore_after.append(
+        lambda: setattr(fake_cache, "reachable", real_reachable)
+    )
+    restore_after.append(
+        lambda: setattr(fake_cache, "delete_user_keys", real_delete_keys)
+    )
+
     def with_db(function, **kwargs):
         with session.SessionLocal() as db:
             return function(db=db, **kwargs)

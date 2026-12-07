@@ -58,6 +58,19 @@ def run():
     removed_vectors = []
     real_delete_user = fake_vectors.delete_user
     fake_vectors.delete_user = removed_vectors.append
+
+    # The summary cache is stood in for too, so a Redis that is not
+    # running cannot fail a check about the database. Saved and restored
+    # the same way as the vector store above.
+    from app.papers import summary_keys as fake_cache
+
+    cleared_summary_keys = []
+    real_reachable = fake_cache.reachable
+    real_delete_keys = fake_cache.delete_user_keys
+    fake_cache.reachable = lambda: True
+    fake_cache.delete_user_keys = lambda user_id: cleared_summary_keys.append(
+        str(user_id)
+    )
     from app.api.me import get_me
     from app.api.projects import ProjectCreate, create_project
     from app.api.saved_papers import PaperIn, dedup_key, same_paper
@@ -477,6 +490,9 @@ def run():
               and "delete" in app.openapi()["paths"].get(
                   "/api/v1/projects/{project_id}/papers/{paper_id}", {}))
     finally:
+        fake_vectors.delete_user = real_delete_user
+        fake_cache.reachable = real_reachable
+        fake_cache.delete_user_keys = real_delete_keys
         settings.openalex_api_key, settings.semantic_scholar_api_key = real_keys
 
 

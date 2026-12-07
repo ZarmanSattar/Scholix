@@ -319,6 +319,32 @@ def parse_handler(db: Session, job: Job, budget: Budget) -> None:
 register(PARSE, parse_handler)
 
 
+# ----------------------------------------------------- the summarize handler
+
+
+def summarize_handler(db: Session, job: Job, budget: Budget) -> None:
+    """Write one summary, under the same limits as a parse.
+
+    The import is made here rather than at the top of the file so the two
+    packages stay separable: papers knows nothing about summarizing until
+    a summarize job actually runs.
+
+    A failure leaves the PDF, the passages and any earlier summary exactly
+    as they were: only the job row records what went wrong.
+    """
+    from app.summarize import summarizer
+
+    try:
+        summarizer.run(db, job, budget)
+    except summarizer.SummaryError as error:
+        raise JobError(
+            error.code, retryable=error.retryable, message=error.message
+        ) from None
+
+
+register(SUMMARIZE, summarize_handler)
+
+
 # --------------------------------------------------------------- the worker
 
 

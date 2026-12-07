@@ -12,6 +12,7 @@ from app.api.me import router as me_router
 from app.api.projects import router as projects_router
 from app.api.saved_papers import router as saved_papers_router
 from app.api.search import router as search_router
+from app.api.summaries import router as summaries_router
 from app.api.summarizer import router as summarizer_router
 from app.papers import jobs as job_queue
 
@@ -48,6 +49,7 @@ app.include_router(filter_presets_router)
 app.include_router(saved_papers_router)
 app.include_router(ai_router)
 app.include_router(jobs_router)
+app.include_router(summaries_router)
 app.include_router(summarizer_router)
 
 

@@ -278,6 +278,19 @@ def run():
         lambda: setattr(summary_keys, "delete_user_keys", real_delete_keys)
     )
 
+    # The vector store is stood in for as well. Account deletion clears a
+    # user's vectors first, and that must not need a real Qdrant.
+    from app.ai import vectors as fake_vectors
+
+    cleared_vectors = []
+    real_delete_user = fake_vectors.delete_user
+    fake_vectors.delete_user = lambda user_id: cleared_vectors.append(
+        str(user_id)
+    )
+    restore_after.append(
+        lambda: setattr(fake_vectors, "delete_user", real_delete_user)
+    )
+
     # Export archives go somewhere temporary too.
     export_folder = tempfile.mkdtemp(prefix="scholix-papers-exports-")
     real_export_root = exports.EXPORT_ROOT
@@ -655,13 +668,21 @@ def run():
 
         # ---- an unknown kind of work
         # On a paper of its own, so it does not become another paper's
-        # latest job state.
+        # latest job state. The summarize handler is lifted out of the
+        # registry for this one job and put straight back, so what is
+        # tested is the registry's own fallback for a kind it does not
+        # know, whatever handlers happen to be registered.
         unknown_paper = save_paper(mine.id, "Not Supported Yet")
         with session.SessionLocal() as db:
             unknown = queue.enqueue(
                 db, with_db(get_me, clerk_user_id=A).id, mine.id,
                 unknown_paper.id, "summarize", level="tldr")
-        queue.run_once()
+        lifted = queue.HANDLERS.pop("summarize", None)
+        try:
+            queue.run_once()
+        finally:
+            if lifted is not None:
+                queue.HANDLERS["summarize"] = lifted
         row = job_row(unknown.id)
         check("an unknown kind of work fails cleanly",
               row.state == "failed"
