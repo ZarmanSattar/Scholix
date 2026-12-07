@@ -7,6 +7,14 @@ titles vary between papers, so they are matched by keyword, case
 insensitively, and the numbering in "3.2 Model Architecture" is simply
 part of the string that is searched.
 
+A numbered section arrives as its path, "Results > Model Variations", so
+the heading above it is known as well as the heading itself. The path is
+read from the left: the top-level heading decides when it says anything,
+and only a path whose outer headings say nothing falls through to its
+leaf. That is what keeps "Model Variations" with the results it reports
+instead of sending it to methodology for the word "model", and what gives
+"Machine Translation" a field at all.
+
 A selection that is over the input cap is cut by whole sentences, in
 proportion to each section's length, so one long section cannot crowd the
 others out and no sentence is ever shown half way through.
@@ -49,6 +57,11 @@ _ROLE_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "finding",
             "performance",
             "ablation",
+            "translation",
+            "parsing",
+            "variation",
+            "bleu",
+            "accuracy",
         ),
     ),
     (
@@ -62,6 +75,8 @@ _ROLE_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "architecture",
             "dataset",
             "procedure",
+            "training",
+            "setup",
             "model",
         ),
     ),
@@ -78,6 +93,10 @@ _ROLE_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 
+# How the parser joins a numbered heading to the headings above it. It has
+# to agree with the parser, which is the only place a path is written.
+SECTION_SEPARATOR = " > "
+
 # What a short summary is written from, when the paper has them.
 BRIEF_WORDS = ("abstract", "introduction", "conclusion")
 
@@ -91,11 +110,24 @@ def estimate_tokens(text: str) -> int:
     return len(text) // 4
 
 
-def role_of(section: str | None) -> str | None:
-    """Which summary field a section name supports, if any."""
+def segments(section: str | None) -> list[str]:
+    """A section path split into its headings, outermost first.
+
+    A plain heading is a path of one, so everything below treats the two
+    the same way.
+    """
     if not section:
-        return None
-    name = section.casefold()
+        return []
+    return [
+        piece.strip()
+        for piece in section.split(SECTION_SEPARATOR)
+        if piece.strip()
+    ]
+
+
+def _role_of_heading(heading: str) -> str | None:
+    """Which field one heading supports, by the precedence above."""
+    name = heading.casefold()
     for role, words in _ROLE_WORDS:
         for word in words:
             if word in name:
@@ -103,12 +135,27 @@ def role_of(section: str | None) -> str | None:
     return None
 
 
+def role_of(section: str | None) -> str | None:
+    """Which summary field a section supports, if any.
+
+    The outermost heading of the path decides. Only when it names no
+    field does the next heading down get a say, and so on to the leaf, so
+    a paper that numbers its sections is read the way it is laid out.
+    """
+    for heading in segments(section):
+        role = _role_of_heading(heading)
+        if role is not None:
+            return role
+    return None
+
+
 def is_brief(section: str | None) -> bool:
     """Whether this section is one a short summary is written from."""
-    if not section:
-        return False
-    name = section.casefold()
-    return any(word in name for word in BRIEF_WORDS)
+    return any(
+        word in heading.casefold()
+        for heading in segments(section)
+        for word in BRIEF_WORDS
+    )
 
 
 def recognized(rows: list) -> bool:

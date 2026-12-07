@@ -730,6 +730,118 @@ def run():
               and chunker.recognized(
                   [Fake("p0000-abababab", "x", "Acknowledgements")]) is False)
 
+        # ------------------------------- a section path, as the parser gives
+        # it for a numbered heading. These are the real headings of
+        # "Attention Is All You Need", which is the paper that showed the
+        # leaf-only routing up: the parse names only the leaf, so
+        # "Model Variations" used to be read as methodology for the word
+        # "model" and "Machine Translation" matched nothing at all.
+        TREE = [
+            "Introduction",
+            "Background",
+            "Model Architecture > Encoder and Decoder Stacks",
+            "Training > Training Data and Batching",
+            "Results > Machine Translation",
+            "Results > Model Variations",
+            "Results > English Constituency Parsing",
+            "Conclusion",
+        ]
+        TREE_ROWS = [
+            Fake(f"t{n:04d}-abababab", f"A sentence from {name}.", name)
+            for n, name in enumerate(TREE)
+        ]
+        mapped = {name: chunker.role_of(name) for name in TREE}
+
+        check("a path is split into its headings, outermost first",
+              chunker.segments("Results > Model Variations")
+              == ["Results", "Model Variations"]
+              and chunker.segments("Introduction") == ["Introduction"]
+              and chunker.segments(None) == []
+              and chunker.segments("  Results  >  Machine Translation  ")
+              == ["Results", "Machine Translation"])
+        check("every section of this paper finds a field",
+              all(role is not None for role in mapped.values()))
+        check("a section under Results feeds results",
+              mapped["Results > Machine Translation"] == "results"
+              and mapped["Results > Model Variations"] == "results"
+              and mapped["Results > English Constituency Parsing"]
+              == "results")
+        check("Model Variations under Results is not read as methodology",
+              mapped["Results > Model Variations"] != "methodology")
+        check("the leaf still decides when no heading above it says anything",
+              chunker.role_of("Why Self-Attention > Model Details")
+              == "methodology"
+              and chunker.role_of("Label Smoothing") is None)
+        check("the paper's other sections keep their fields",
+              mapped["Introduction"] == "problem"
+              and mapped["Background"] == "problem"
+              and mapped["Conclusion"] == "limitations"
+              and mapped["Model Architecture > Encoder and Decoder Stacks"]
+              == "methodology"
+              and mapped["Training > Training Data and Batching"]
+              == "methodology")
+        # "Experimental Setup" is left to results, because the existing
+        # precedence puts the results word "experiment" above methodology
+        # and that ordering is deliberate.
+        check("a setup or training section feeds methodology",
+              chunker.role_of("5 Training") == "methodology"
+              and chunker.role_of("4 Setup") == "methodology"
+              and chunker.role_of("Training > Hardware and Schedule")
+              == "methodology"
+              and chunker.role_of("4 Experimental Setup") == "results")
+        check("all four fields are fed by this paper",
+              set(chunker.by_role(TREE_ROWS)) == set(chunker.ROLES)
+              and [row.section
+                   for row in chunker.by_role(TREE_ROWS)["results"]]
+              == ["Results > Machine Translation",
+                  "Results > Model Variations",
+                  "Results > English Constituency Parsing"])
+        check("a short summary reads a path the same way",
+              chunker.is_brief("Introduction")
+              and chunker.is_brief("Appendix > Conclusion")
+              and not chunker.is_brief("Results > Machine Translation")
+              and chunker.recognized(TREE_ROWS) is True)
+        check("the prompt names the paths, not just the leaves",
+              "results: Results > Machine Translation"
+              in chunker.sections_note(TREE_ROWS)
+              and "Results > Model Variations"
+              in chunker.shown_note(TREE_ROWS[4:7])
+              and "Introduction" not in chunker.shown_note(TREE_ROWS[4:7]))
+
+        # ------------------------------- the same paper as GROBID really
+        # gives it: the "6 Results" heading is dropped, so its sections
+        # arrive as bare leaves and only their own words can route them.
+        for title in ("Machine Translation", "English Constituency Parsing",
+                      "Model Variations", "Results > Machine Translation"):
+            check(f"{title} feeds results",
+                  chunker.role_of(title) == "results")
+        check("Model Variations on its own is no longer methodology",
+              chunker.role_of("Model Variations") != "methodology")
+        for title, role in (("Training", "methodology"),
+                            ("Model Architecture", "methodology"),
+                            ("Conclusion", "limitations"),
+                            ("Introduction", "problem"),
+                            ("Benchmark Datasets", "methodology"),
+                            ("Comparison with Related Work", "problem")):
+            check(f"{title} still feeds {role}",
+                  chunker.role_of(title) == role)
+
+        ORPHANED = [name.removeprefix("Results > ") for name in TREE]
+        ORPHANED[3:3] = ["Why Self-Attention"]
+        ORPHANED[5:5] = ["Label Smoothing"]
+        ORPHANED_ROWS = [
+            Fake(f"u{n:04d}-abababab", f"A sentence from {name}.", name)
+            for n, name in enumerate(ORPHANED)
+        ]
+        orphaned_roles = chunker.by_role(ORPHANED_ROWS)
+        check("results lists its three sections without a Results heading",
+              [row.section for row in orphaned_roles.get("results", [])]
+              == ["Machine Translation", "Model Variations",
+                  "English Constituency Parsing"])
+        check("Label Smoothing and Why Self-Attention stay unrouted",
+              [name for name in ORPHANED if chunker.role_of(name) is None]
+              == ["Why Self-Attention", "Label Smoothing"])
+
         roles = chunker.by_role(
             [Fake("p0000-abababab", "a", "Abstract"),
              Fake("p0001-abababab", "b", "2 Method"),
@@ -885,7 +997,7 @@ def run():
 
         # --------------------------------------------- the targeted path
         check("the prompt version changed with the new logic",
-              prompts.PROMPT_VERSION == "sum-2"
+              prompts.PROMPT_VERSION == "sum-3"
               and prompts.PROMPT_VERSION != "sum-1")
 
         paper_rows = rows_of(ready)

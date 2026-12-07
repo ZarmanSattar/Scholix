@@ -19,11 +19,23 @@ PARSER_NAME = "grobid"
 PARSER_RELEASE = "0.8.0"
 # Bumped whenever this adapter changes what a passage looks like, because
 # it is part of every cache key and every stored summary.
-PARSER_VERSION = f"{PARSER_NAME}-{PARSER_RELEASE}-s1"
+PARSER_VERSION = f"{PARSER_NAME}-{PARSER_RELEASE}-s2"
 
 # GROBID is slow on a big paper; the caller also enforces a job limit.
 DEFAULT_TIMEOUT_SECONDS = 300.0
 MAX_TEI_BYTES = 64 * 1024 * 1024
+
+# GROBID names only the leaf heading of a passage, so "Machine Translation"
+# arrives with no sign that it sits under "Results". The numbering on the
+# heading is the only hierarchy the TEI carries, so a numbered heading is
+# stored as its whole path, parents first, joined by this separator. The
+# summarizer reads the path from the left, which is how a leaf like "Model
+# Variations" is routed to results instead of to methodology.
+SECTION_SEPARATOR = " > "
+# A path is a section name like any other and must fit the same column, so
+# an absurd heading or a very deep chain is cut rather than stored whole.
+MAX_SECTION_CHARS = 300
+MAX_SECTION_DEPTH = 8
 
 PARSER_UNAVAILABLE = "parser_unavailable"
 PARSER_REFUSED = "parser_refused"
@@ -95,6 +107,58 @@ def parse_coords(raw: object) -> tuple[int | None, list[dict]]:
     return page, boxes
 
 
+def heading_number(raw: object) -> tuple[int, ...] | None:
+    """The parts of a heading's n attribute, when it is a plain number.
+
+    "6" gives (6,) and "3.2.1" gives (3, 2, 1). A trailing dot is ignored,
+    because GROBID writes both "6.1" and "6.1.". Anything that is not a
+    dotted run of ASCII digits -- a letter, a roman numeral, an empty
+    attribute, no attribute at all -- is not numbering, and its heading is
+    left exactly as it reads.
+    """
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().rstrip(".")
+    if not text:
+        return None
+
+    numbers: list[int] = []
+    for piece in text.split("."):
+        piece = piece.strip()
+        if not piece.isascii() or not piece.isdigit():
+            return None
+        numbers.append(int(piece))
+
+    if not numbers or len(numbers) > MAX_SECTION_DEPTH:
+        return None
+    return tuple(numbers)
+
+
+def _is_parent(outer: tuple[int, ...], inner: tuple[int, ...]) -> bool:
+    """Whether one heading number encloses another: 6 encloses 6.1."""
+    return len(outer) < len(inner) and inner[: len(outer)] == outer
+
+
+def _section_path(parents: list[str], title: str) -> str:
+    """One heading written as its path, parents first.
+
+    A path that will not fit keeps its first segment and its leaf, which
+    are the two the summarizer actually routes on, and is cut flat only if
+    even that is too long.
+    """
+    names = [*parents, title]
+    path = SECTION_SEPARATOR.join(names)
+    if len(path) <= MAX_SECTION_CHARS:
+        return path
+
+    if len(names) > 2:
+        path = SECTION_SEPARATOR.join((names[0], names[-1]))
+        if len(path) <= MAX_SECTION_CHARS:
+            return path
+
+    return path[:MAX_SECTION_CHARS].rstrip()
+
+
 def _sentence_text(node: ElementTree.Element) -> str:
     """All of a sentence's words, including those around inline refs."""
     return " ".join("".join(node.itertext()).split())
@@ -119,11 +183,24 @@ def read_tei(body: bytes) -> list[Section]:
         raise ParserError(PARSER_UNREADABLE, retryable=False)
 
     sections: list[Section] = []
+    # The numbered headings still open above the one being read, nearest
+    # last. A heading without usable numbering does not join it, so it
+    # neither gains a path nor disturbs the chain around it.
+    open_heads: list[tuple[tuple[int, ...], str]] = []
+
     for div in body_node.findall(f"{TEI_NS}div"):
         head = div.find(f"{TEI_NS}head")
         name = None
         if head is not None:
-            name = " ".join("".join(head.itertext()).split()) or None
+            title = " ".join("".join(head.itertext()).split())
+            number = heading_number(head.get("n")) if title else None
+            if number is not None:
+                while open_heads and not _is_parent(open_heads[-1][0], number):
+                    open_heads.pop()
+                name = _section_path([n for _, n in open_heads], title)
+                open_heads.append((number, title))
+            else:
+                name = title or None
 
         sentences: list[Sentence] = []
         for paragraph in div.findall(f"{TEI_NS}p"):

@@ -118,6 +118,28 @@ def start_server():
 
 grobid_server, GROBID_URL = start_server()
 
+# A reply shaped like the one a real paper produces: numbered headings,
+# some of them nested, one heading with no numbering at all, and a
+# subsection whose parent heading the parser simply did not report, which
+# is what happens to "6 Results" on "Attention Is All You Need".
+TREE_TEI = """<?xml version="1.0" encoding="UTF-8"?>
+<TEI xmlns="http://www.tei-c.org/ns/1.0"><text><body>
+<div><head n="1">Introduction</head><p><s>Opening line.</s></p></div>
+<div><head n="3">Model Architecture</head><p><s>The stack is described.</s></p></div>
+<div><head n="3.2">Attention</head><p><s>Attention is described.</s></p></div>
+<div><head n="3.2.3">Applications of Attention in our Model</head><p>
+<s>Three uses are listed.</s></p></div>
+<div><head n="5">Training</head><p><s>The regime is given.</s></p></div>
+<div><head n="5.4">Regularization</head><p><s>Dropout is applied.</s></p></div>
+<div><head>Label Smoothing</head><p><s>A value is chosen.</s></p></div>
+<div><head n="6">Results</head><p><s>The scores follow.</s></p></div>
+<div><head n="6.2">Model Variations</head><p><s>Heads are varied.</s></p></div>
+<div><head n="7">Conclusion</head><p><s>A closing line.</s></p></div>
+<div><head n="iv">Appendix</head><p><s>An extra note.</s></p></div>
+<div><head n="8.1">Orphaned Subsection</head><p><s>No parent was reported.</s></p></div>
+</body></text></TEI>
+"""
+
 # --------------------------------------------------------------- small PDFs
 
 
@@ -477,6 +499,59 @@ def run():
               and len(stored[2].coords) == 2 and stored[2].page == 2)
         check("an inline reference stays in the sentence",
               "[1]" in stored[1].text)
+
+        # ---- the numbered heading hierarchy, read without the database
+        check("the parser version was bumped for section paths",
+              grobid.PARSER_VERSION == "grobid-0.8.0-s2")
+
+        tree = grobid.read_tei(TREE_TEI.encode())
+        named = [section.name for section in tree]
+        check("a numbered subsection keeps the headings above it",
+              named[1] == "Model Architecture"
+              and named[2] == "Model Architecture > Attention"
+              and named[3] == ("Model Architecture > Attention > "
+                               "Applications of Attention in our Model"))
+        check("a path uses the nearest earlier heading that is its parent",
+              named[5] == "Training > Regularization"
+              and named[8] == "Results > Model Variations")
+        check("a top-level heading is left on its own",
+              named[0] == "Introduction" and named[4] == "Training"
+              and named[7] == "Results" and named[9] == "Conclusion")
+        check("an unnumbered heading is left exactly as it reads",
+              named[6] == "Label Smoothing" and named[10] == "Appendix")
+        check("a heading whose parent was never reported is not given one",
+              named[11] == "Orphaned Subsection")
+        check("an unnumbered heading does not break the chain around it",
+              grobid.read_tei(TREE_TEI.encode())[8].name
+              == "Results > Model Variations")
+        check("the two sides of a flat paper are unchanged",
+              [section.name for section in grobid.read_tei(TEI.encode())]
+              == ["Introduction", "Method"])
+
+        check("only a dotted run of digits counts as numbering",
+              grobid.heading_number("6") == (6,)
+              and grobid.heading_number("3.2.1") == (3, 2, 1)
+              and grobid.heading_number("6.1.") == (6, 1)
+              and grobid.heading_number("  4 ") == (4,)
+              and grobid.heading_number("iv") is None
+              and grobid.heading_number("A.1") is None
+              and grobid.heading_number("") is None
+              and grobid.heading_number(None) is None
+              and grobid.heading_number("1.2.3.4.5.6.7.8.9") is None)
+
+        deep = """<?xml version="1.0" encoding="UTF-8"?>
+<TEI xmlns="http://www.tei-c.org/ns/1.0"><text><body>
+<div><head n="1">{a}</head><p><s>One.</s></p></div>
+<div><head n="1.1">{b}</head><p><s>Two.</s></p></div>
+<div><head n="1.1.1">{c}</head><p><s>Three.</s></p></div>
+</body></text></TEI>
+""".format(a="A" * 100, b="B" * 100, c="C" * 100)
+        cut = grobid.read_tei(deep.encode())[2].name
+        check("a path too long for the column is cut, keeping the leaf",
+              len(cut) <= grobid.MAX_SECTION_CHARS
+              and cut.startswith("A" * 100)
+              and cut.endswith("C" * 100)
+              and "B" * 100 not in cut)
 
         # ---- same hash again
         code, again = upload(mine.id, paper.id, good)
