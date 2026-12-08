@@ -11,7 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 
 export type SourceStatus = {
   source: string;
@@ -293,6 +293,7 @@ function Abstract({ text }: { text: string | null }) {
         <button
           type="button"
           onClick={() => setOpen((current) => !current)}
+          aria-expanded={open}
           className="mt-1 cursor-pointer text-sm text-primary underline"
         >
           {open ? "Show less" : "Show more"}
@@ -302,6 +303,13 @@ function Abstract({ text }: { text: string | null }) {
   );
 }
 
+const SOURCE_TONES: Record<SourceStatus["status"], StatusTone> = {
+  ok: "success",
+  rate_limited: "warning",
+  timeout: "danger",
+  error: "danger",
+};
+
 export function SourceStatusList({ sources }: { sources: SourceStatus[] }) {
   return (
     <ul className="flex flex-wrap gap-2">
@@ -309,7 +317,7 @@ export function SourceStatusList({ sources }: { sources: SourceStatus[] }) {
         const applied = filteredAtSourceLine(entry);
         return (
           <li key={entry.source}>
-            <StatusBadge tone={entry.status === "ok" ? "success" : "danger"}>
+            <StatusBadge tone={SOURCE_TONES[entry.status]}>
               {`${sourceLabel(entry.source)}: ${statusDetail(entry)}${
                 applied !== null ? ` — ${applied}` : ""
               }`}

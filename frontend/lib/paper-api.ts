@@ -42,6 +42,15 @@ export type UploadAccepted = {
   status: string;
 };
 
+/** Where one source anchor sits in the paper, for labelling it. */
+export type AnchorDetail = {
+  id: string;
+  section: string | null;
+  heading: string | null;
+  page: number | null;
+  field: string | null;
+};
+
 export type Summary = {
   paper_id: string;
   mode: string;
@@ -53,6 +62,8 @@ export type Summary = {
   limitations: string | null;
   incomplete_fields: unknown;
   source_anchors: unknown;
+  // Left out by an older server.
+  anchor_details?: unknown;
   provider: string;
   model: string;
   prompt_version: string;

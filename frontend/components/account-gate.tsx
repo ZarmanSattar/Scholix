@@ -13,11 +13,16 @@ import {
   DeletionProgress,
   type DeletionStatus,
 } from "@/components/account-deletion";
+import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
 import { Page } from "@/components/ui/page";
 import { PageHeader } from "@/components/ui/page-header";
 import { fetchMe } from "@/lib/account";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+
+/** How long Clerk may take to load before the reader is offered a reload. */
+const SLOW_SIGN_IN_MS = 15_000;
 
 type Verdict =
   | { kind: "open" }
@@ -50,6 +55,13 @@ export default function AccountGate({
 }) {
   const { isLoaded, isSignedIn, userId, getToken } = useAuth();
   const [entry, setEntry] = useState<Entry | null>(null);
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    if (isLoaded) return;
+    const timer = window.setTimeout(() => setSlow(true), SLOW_SIGN_IN_MS);
+    return () => window.clearTimeout(timer);
+  }, [isLoaded]);
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn || !userId) return;
@@ -107,6 +119,20 @@ export default function AccountGate({
         <p role="status" className="text-muted">
           Loading…
         </p>
+        {!isLoaded && slow && (
+          <Notice
+            tone="warning"
+            message="Sign-in is taking longer than usual."
+            action={
+              <Button
+                variant="secondary"
+                onClick={() => window.location.reload()}
+              >
+                Reload page
+              </Button>
+            }
+          />
+        )}
       </Page>
     );
   }

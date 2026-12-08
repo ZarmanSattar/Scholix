@@ -34,6 +34,7 @@ import {
   useBearer,
   useJobWatch,
   wasAborted,
+  type AnchorDetail,
   type Job,
   type Passage,
   type Summary,
@@ -97,7 +98,7 @@ function badgesApply(summary: Summary): boolean {
   return summary.level === "structured" || summary.mode === ABSTRACT_ONLY;
 }
 
-/** "Summaries: local" or "Summaries: Groq (backup)", never a setting. */
+/** "local" or "Groq (backup)", never a setting. */
 function providerWords(provider: string): string {
   return provider.toLowerCase().includes("groq") ? "Groq (backup)" : "local";
 }
@@ -128,7 +129,7 @@ function SummarizerLine({
   return (
     <div className="flex flex-col gap-2">
       <p className="text-sm">
-        Summaries:{" "}
+        New summaries use:{" "}
         <StatusBadge tone="info">{providerWords(status.provider)}</StatusBadge>
       </p>
       {!status.parser_reachable && (
@@ -151,18 +152,21 @@ function PassagePanel({
   anchor,
   passage,
   problem,
+  takeFocus,
   onClose,
 }: {
   anchor: string;
   passage: Passage | null;
   problem: string | null;
+  /** True once after each chip click, and false for any other mount. */
+  takeFocus: () => boolean;
   onClose: () => void;
 }) {
   const panel = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    panel.current?.focus();
-  }, [anchor]);
+    if (takeFocus()) panel.current?.focus();
+  }, [anchor, takeFocus]);
 
   const where =
     passage === null
@@ -217,16 +221,130 @@ function PassagePanel({
   );
 }
 
+function textOrNull(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+/** The details the server sent, by anchor. Anything malformed is missing. */
+function detailsById(value: unknown): Map<string, AnchorDetail> {
+  const kept = new Map<string, AnchorDetail>();
+  if (!Array.isArray(value)) return kept;
+  for (const entry of value as unknown[]) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const raw = entry as Record<string, unknown>;
+    const id = textOrNull(raw.id);
+    if (id === null) continue;
+    kept.set(id, {
+      id,
+      section: textOrNull(raw.section),
+      heading: textOrNull(raw.heading),
+      page: typeof raw.page === "number" ? raw.page : null,
+      field: textOrNull(raw.field),
+    });
+  }
+  return kept;
+}
+
+/** "2 Method · p.3", as much of it as is known, or the anchor itself. */
+function chipLabel(anchor: string, detail: AnchorDetail | undefined): string {
+  const parts: string[] = [];
+  if (detail?.heading) parts.push(detail.heading);
+  if (detail && detail.page !== null) parts.push(`p.${detail.page}`);
+  return parts.length > 0 ? parts.join(" · ") : anchor;
+}
+
+function chipName(anchor: string, detail: AnchorDetail | undefined): string {
+  const parts: string[] = [];
+  if (detail?.heading) parts.push(detail.heading);
+  if (detail && detail.page !== null) parts.push(`page ${detail.page}`);
+  return parts.length > 0
+    ? `Open source passage: ${parts.join(", ")}`
+    : `Open source passage ${anchor}`;
+}
+
+/** " (1)", " (2)" and so on for chips that would otherwise read the same. */
+function repeatMarks(labels: string[]): string[] {
+  const seen = new Map<string, number>();
+  return labels.map((label) => {
+    if (labels.filter((other) => other === label).length < 2) return "";
+    const ordinal = (seen.get(label) ?? 0) + 1;
+    seen.set(label, ordinal);
+    return ` (${ordinal})`;
+  });
+}
+
+function SourceChips({
+  label,
+  anchors,
+  details,
+  openAnchor,
+  opened,
+  panel,
+}: {
+  label: string;
+  anchors: string[];
+  details: Map<string, AnchorDetail>;
+  openAnchor: (anchor: string) => void;
+  opened: string | null;
+  panel: React.ReactNode;
+}) {
+  if (anchors.length === 0) return null;
+
+  const labels = anchors.map((anchor) =>
+    chipLabel(anchor, details.get(anchor)),
+  );
+  const marks = repeatMarks(labels);
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-[13px] font-semibold text-primary">{label}</p>
+      <ul className="flex flex-wrap gap-2">
+        {anchors.map((anchor, index) => (
+          <li key={anchor}>
+            <button
+              type="button"
+              onClick={() => openAnchor(anchor)}
+              aria-label={`${chipName(anchor, details.get(anchor))}${marks[index]}`}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-accent bg-tint/40 px-3 py-1 text-left text-[13px] text-ink hover:bg-tint"
+            >
+              <svg
+                aria-hidden="true"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="shrink-0"
+              >
+                <path d="M14 3H6v18h12V7zM14 3v4h4" />
+              </svg>
+              {`${labels[index]}${marks[index]}`}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {opened !== null && anchors.includes(opened) && panel}
+    </div>
+  );
+}
+
 function SummaryBody({
   summary,
   mode,
   fromSaved,
   openAnchor,
+  opened,
+  panel,
 }: {
   summary: Summary;
   mode: string | null;
   fromSaved: boolean;
   openAnchor: (anchor: string) => void;
+  opened: string | null;
+  panel: React.ReactNode;
 }) {
   // Only shown where the four fields were actually asked for.
   const missing = badgesApply(summary)
@@ -235,14 +353,28 @@ function SummaryBody({
   const anchors = textList(summary.source_anchors);
   const structured = summary.level === "structured";
 
+  const details = detailsById(summary.anchor_details);
+  // Only the four fields this summary has text for are on screen, so a
+  // source for any other one is listed with the rest instead of lost.
+  const shownFields = structured
+    ? FIELDS.filter((entry) => textOrNull(summary[entry.key]) !== null)
+    : [];
+  const fieldOf = (anchor: string) => details.get(anchor)?.field ?? null;
+  const grouped =
+    structured &&
+    summary.mode !== ABSTRACT_ONLY &&
+    anchors.some((anchor) => fieldOf(anchor) !== null);
+  const others = grouped
+    ? anchors.filter(
+        (anchor) => !shownFields.some((entry) => entry.name === fieldOf(anchor)),
+      )
+    : anchors;
+
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center gap-2 empty:hidden">
         {summary.mode === ABSTRACT_ONLY && (
           <StatusBadge tone="warning">{ABSTRACT_BADGE}</StatusBadge>
-        )}
-        {summary.provider === "groq" && (
-          <StatusBadge tone="info">Groq (backup)</StatusBadge>
         )}
         {fromSaved && <StatusBadge tone="neutral">{FROM_SAVED}</StatusBadge>}
       </div>
@@ -256,11 +388,23 @@ function SummaryBody({
           const value = summary[entry.key];
           if (typeof value !== "string" || value.trim() === "") return null;
           return (
-            <div key={entry.name} className="flex flex-col gap-1">
+            <div key={entry.name} className="flex flex-col gap-2">
               <p className="text-[13px] font-semibold text-primary">
                 {entry.label}
               </p>
               <p className="text-base break-words whitespace-pre-wrap">{value}</p>
+              {grouped && (
+                <SourceChips
+                  label="Sources"
+                  anchors={anchors.filter(
+                    (anchor) => fieldOf(anchor) === entry.name,
+                  )}
+                  details={details}
+                  openAnchor={openAnchor}
+                  opened={opened}
+                  panel={panel}
+                />
+              )}
             </div>
           );
         })}
@@ -283,44 +427,17 @@ function SummaryBody({
         </ul>
       )}
 
-      {anchors.length > 0 && (
-        <div className="flex flex-col gap-2">
-          <p className="text-[13px] font-semibold text-primary">
-            Source passages
-          </p>
-          <ul className="flex flex-wrap gap-2">
-            {anchors.map((anchor) => (
-              <li key={anchor}>
-                <button
-                  type="button"
-                  onClick={() => openAnchor(anchor)}
-                  aria-label={`Open source passage ${anchor}`}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-accent bg-tint/40 px-3 py-1 text-[13px] text-ink hover:bg-tint"
-                >
-                  <svg
-                    aria-hidden="true"
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="shrink-0"
-                  >
-                    <path d="M14 3H6v18h12V7zM14 3v4h4" />
-                  </svg>
-                  {anchor}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <SourceChips
+        label={grouped ? "Other sources" : "Source passages"}
+        anchors={others}
+        details={details}
+        openAnchor={openAnchor}
+        opened={opened}
+        panel={panel}
+      />
 
       <p className={hintClass}>
-        Written by {summary.provider}, model {summary.model}
+        Written by {providerWords(summary.provider)} · model {summary.model}
       </p>
     </div>
   );
@@ -373,6 +490,15 @@ export default function PaperSummary({
   const written = useRef<string | null>(null);
   const requestAbort = useRef<AbortController | null>(null);
   const passageAbort = useRef<AbortController | null>(null);
+
+  // The panel moves between chip lists, and a new summary can move it too.
+  // Only a click may take the keyboard there.
+  const focusPanel = useRef(false);
+  const takeFocus = useCallback(() => {
+    const wanted = focusPanel.current;
+    focusPanel.current = false;
+    return wanted;
+  }, []);
 
   useEffect(() => {
     const request = requestAbort;
@@ -610,6 +736,7 @@ export default function PaperSummary({
     passageAbort.current = controller;
     const signal = controller.signal;
 
+    if (wanted !== anchor) focusPanel.current = true;
     setAnchor(wanted);
     setPassage(null);
     setPassageProblem(null);
@@ -671,6 +798,26 @@ export default function PaperSummary({
   const current = shown === null ? undefined : summaries[shown];
   const busy = requesting !== null || working;
   const abstractOnly = mode === ABSTRACT_ONLY;
+
+  const panel = anchor !== null && (
+    <PassagePanel
+      anchor={anchor}
+      passage={passage}
+      problem={passageProblem}
+      takeFocus={takeFocus}
+      onClose={() => {
+        passageAbort.current?.abort();
+        setAnchor(null);
+        setPassage(null);
+        setPassageProblem(null);
+      }}
+    />
+  );
+  // Whether the summary on screen has a chip for the open passage.
+  const panelHasChip =
+    anchor !== null &&
+    current !== undefined &&
+    textList(current.source_anchors).includes(anchor);
 
   return (
     <div className="flex flex-col gap-4">
@@ -795,6 +942,8 @@ export default function PaperSummary({
           mode={mode}
           fromSaved={saved[current.level] === true}
           openAnchor={(value) => void openAnchor(value)}
+          opened={anchor}
+          panel={panel}
         />
       )}
 
@@ -808,19 +957,8 @@ export default function PaperSummary({
           </p>
         )}
 
-      {anchor !== null && (
-        <PassagePanel
-          anchor={anchor}
-          passage={passage}
-          problem={passageProblem}
-          onClose={() => {
-            passageAbort.current?.abort();
-            setAnchor(null);
-            setPassage(null);
-            setPassageProblem(null);
-          }}
-        />
-      )}
+      {/* Left open from a level that is no longer the one shown. */}
+      {!panelHasChip && panel}
     </div>
   );
 }
