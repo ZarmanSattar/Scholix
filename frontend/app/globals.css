@@ -1,20 +1,55 @@
 @import "tailwindcss";
 
-:root {
-  color-scheme: light;
-  --background: #ffffff;
-  --foreground: #171717;
+@theme {
+  --color-sidebar: #0f2854;
+  --color-ink: #0f2854;
+  --color-primary: #1c4d8d;
+  --color-primary-hover: #163e73;
+  --color-accent: #4988c4;
+  --color-tint: #bde8f5;
+  --color-page: #eef8fc;
+  --color-card: #ffffff;
+  --color-line: #e3e6ea;
+  --color-line-strong: #c9cfd6;
+  --color-body: #1f2933;
+  --color-muted: #4b5563;
+  --color-nav: #bde8f5;
+
+  --color-success-bg: #dcfce7;
+  --color-success-text: #166534;
+  --color-success-dot: #16a34a;
+
+  --color-warning-bg: #fef3c7;
+  --color-warning-text: #92400e;
+  --color-warning-dot: #d97706;
+
+  --color-danger-bg: #fee2e2;
+  --color-danger-text: #991b1b;
+  --color-danger-dot: #dc2626;
+
+  --color-neutral-bg: #eef0f2;
+  --color-neutral-text: #374151;
+  --color-neutral-dot: #6b7280;
 }
 
+/* Inline because it references the variable next/font sets on <html>. */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-inter), system-ui, sans-serif;
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+
+  body {
+    @apply bg-page font-sans text-body;
+    font-size: 16px;
+    line-height: 1.5;
+  }
+
+  :is(a, button, input, select, textarea, summary):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
 }
