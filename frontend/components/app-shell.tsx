@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { Show, SignInButton, SignUpButton, UserButton } from "@clerk/nextjs";
+import AccountGate from "@/components/account-gate";
 import AfterHydration from "@/components/after-hydration";
 import SideNav from "@/components/side-nav";
 import { Button } from "@/components/ui/button";
@@ -62,7 +63,7 @@ function SignedIn({ children }: { children: React.ReactNode }) {
         </header>
 
         <main id="main" className="flex-1 min-w-0">
-          {children}
+          <AccountGate>{children}</AccountGate>
         </main>
       </div>
     </div>

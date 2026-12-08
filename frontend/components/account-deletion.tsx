@@ -2,6 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth, useUser } from "@clerk/nextjs";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { inputClass, labelClass } from "@/components/ui/field";
+import { Notice } from "@/components/ui/notice";
+import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 
 export type StepState = "pending" | "done" | "failed";
 
@@ -30,6 +35,12 @@ const STEP_LABEL: Record<StepState, string> = {
   pending: "Pending",
   done: "Done",
   failed: "Failed",
+};
+
+const STEP_TONE: Record<StepState, StatusTone> = {
+  pending: "neutral",
+  done: "success",
+  failed: "danger",
 };
 
 const SIGN_OUT_DELAY_MS = 5000;
@@ -152,15 +163,13 @@ export function DeleteAccountForm({
 
   return (
     <form
-      className="flex flex-col gap-3 border border-black p-3"
+      className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         if (!canDelete) return;
         void submit();
       }}
     >
-      <h3 className="font-medium">Delete my account</h3>
-
       {email !== null && <p>Signed in as {email}</p>}
 
       <p>
@@ -169,8 +178,8 @@ export function DeleteAccountForm({
         not be able to sign in again.
       </p>
 
-      <label className="flex flex-col gap-1">
-        <span className="font-medium">Type DELETE to confirm</span>
+      <label className="flex max-w-xl flex-col gap-1.5">
+        <span className={labelClass}>Type DELETE to confirm</span>
         <input
           type="text"
           value={confirmText}
@@ -178,21 +187,17 @@ export function DeleteAccountForm({
             setConfirmText(event.target.value);
             setError(null);
           }}
-          className="border border-black bg-white px-2 py-1"
+          className={inputClass}
         />
       </label>
 
       <div>
-        <button
-          type="submit"
-          disabled={!canDelete}
-          className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
-        >
+        <Button type="submit" variant="danger" disabled={!canDelete}>
           {working ? "Deleting…" : "Delete my account"}
-        </button>
+        </Button>
       </div>
 
-      {error !== null && <p className="border border-black p-3">{error}</p>}
+      {error !== null && <Notice tone="danger" message={error} />}
     </form>
   );
 }
@@ -321,8 +326,8 @@ export function DeletionProgress({
   }
 
   return (
-    <div className="flex flex-col gap-3 border border-black p-3">
-      <h3 className="font-medium">Account deletion</h3>
+    <Card className="flex flex-col gap-4 p-5">
+      <h3 className="font-semibold text-ink">Account deletion</h3>
 
       {status === null && working && <p>Checking your deletion…</p>}
 
@@ -330,41 +335,47 @@ export function DeletionProgress({
         <>
           <p>Status: {STATE_LABELS[status.state]}</p>
 
-          <dl className="grid grid-cols-[14rem_1fr] gap-y-1">
+          <dl className="grid grid-cols-[minmax(0,14rem)_1fr] items-center gap-x-4 gap-y-2">
             {STEP_LABELS.map(([key, label]) => (
               <div key={key} className="contents">
                 <dt>{label}</dt>
-                <dd>{STEP_LABEL[status.steps[key]]}</dd>
+                <dd>
+                  <StatusBadge tone={STEP_TONE[status.steps[key]]}>
+                    {STEP_LABEL[status.steps[key]]}
+                  </StatusBadge>
+                </dd>
               </div>
             ))}
           </dl>
         </>
       )}
 
-      {complete && <p>Your account was deleted.</p>}
+      {complete && (
+        <Notice tone="success" message="Your account was deleted." />
+      )}
 
-      {error !== null && <p className="border border-black p-3">{error}</p>}
+      {error !== null && <Notice tone="danger" message={error} />}
 
       <div className="flex flex-wrap items-center gap-3">
         {status !== null && !complete && (
-          <button
+          <Button
             type="button"
+            variant="primary"
             onClick={() => void retry()}
             disabled={working}
-            className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
           >
             {working ? "Retrying…" : "Retry"}
-          </button>
+          </Button>
         )}
 
-        <button
+        <Button
           type="button"
+          variant="secondary"
           onClick={() => void signOut()}
-          className="border border-black bg-white px-4 py-1"
         >
           Sign out
-        </button>
+        </Button>
       </div>
-    </div>
+    </Card>
   );
 }

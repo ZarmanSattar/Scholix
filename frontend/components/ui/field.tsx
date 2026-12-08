@@ -1,0 +1,12 @@
+/** Shared looks for form fields. Class strings only, no logic. */
+
+export const inputClass =
+  "w-full rounded-lg border border-line-strong bg-white px-3 py-2 text-base text-body placeholder:text-muted";
+
+export const selectClass = inputClass;
+
+export const checkboxClass = "size-4 accent-primary";
+
+export const labelClass = "text-sm font-medium text-ink";
+
+export const hintClass = "text-sm text-muted";

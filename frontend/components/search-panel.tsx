@@ -1214,8 +1214,8 @@ export default function SearchPanel({
         <p>
           Your account is being deleted, so searching is switched off. You can
           follow the progress on the{" "}
-          <Link href="/" className="underline">
-            Dashboard
+          <Link href="/privacy" className="underline">
+            Privacy page
           </Link>
           .
         </p>
@@ -1446,8 +1446,8 @@ export default function SearchPanel({
         <p className="border border-black p-3">
           No sources are switched on, so nothing can be searched. Turn at least
           one on in{" "}
-          <Link href="/" className="underline">
-            Dashboard preferences
+          <Link href="/preferences" className="underline">
+            Preferences
           </Link>
           .
         </p>
@@ -1479,9 +1479,9 @@ export default function SearchPanel({
 
       {projectsError === null && projects !== null && projects.length === 0 && (
         <p className="border border-black p-3">
-          Create a project on the{" "}
+          Create a project in the{" "}
           <Link href="/" className="underline">
-            Dashboard
+            Library
           </Link>{" "}
           to save papers.
         </p>

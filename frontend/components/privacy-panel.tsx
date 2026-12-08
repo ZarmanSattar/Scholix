@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
+import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
 
 type ExportHandle = {
   id: string;
@@ -205,34 +207,34 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <button
+        <Button
           type="button"
+          variant="primary"
           onClick={() => void createAndDownload()}
           disabled={working}
-          className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
         >
           {working ? "Preparing…" : "Export my data (ZIP)"}
-        </button>
+        </Button>
 
         {handle !== null && (
-          <button
+          <Button
             type="button"
+            variant="secondary"
             onClick={() => void downloadAgain()}
             disabled={working}
-            className="border border-black bg-white px-4 py-1 disabled:text-black"
           >
             Download again
-          </button>
+          </Button>
         )}
       </div>
 
       {handle !== null && (
-        <p>Your export can be downloaded until {formatExpiry(handle.expiresAt)}.</p>
+        <p className="text-muted">Your export can be downloaded until {formatExpiry(handle.expiresAt)}.</p>
       )}
 
-      {error !== null && <p className="border border-black p-3">{error}</p>}
+      {error !== null && <Notice tone="danger" message={error} />}
     </div>
   );
 }

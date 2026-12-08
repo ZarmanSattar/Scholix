@@ -2,6 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
+import { Button } from "@/components/ui/button";
+import {
+  checkboxClass,
+  hintClass,
+  inputClass,
+  labelClass,
+  selectClass,
+} from "@/components/ui/field";
+import { Notice } from "@/components/ui/notice";
 
 export type Profile = {
   academic_role: string | null;
@@ -170,48 +179,48 @@ export default function PreferencesForm({
         void save();
       }}
     >
-      <div className="flex flex-col gap-4 border-t border-black pt-4">
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Academic role</span>
+      <div className="flex flex-col gap-4">
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Academic role</span>
           <input
             type="text"
             value={academicRole}
             maxLength={100}
             onChange={(event) => setAcademicRole(event.target.value)}
-            className="border border-black bg-white px-2 py-1"
+            className={inputClass}
           />
         </label>
 
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Institution</span>
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Institution</span>
           <input
             type="text"
             value={institution}
             maxLength={200}
             onChange={(event) => setInstitution(event.target.value)}
-            className="border border-black bg-white px-2 py-1"
+            className={inputClass}
           />
         </label>
 
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Research interests</span>
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Research interests</span>
           <input
             type="text"
             value={interests}
             onChange={(event) => setInterests(event.target.value)}
-            className="border border-black bg-white px-2 py-1"
+            className={inputClass}
           />
-          <span className="text-sm">
+          <span className={hintClass}>
             Separate with commas. At most 20, each up to 80 characters.
           </span>
         </label>
 
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Citation style</span>
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Citation style</span>
           <select
             value={citationStyle}
             onChange={(event) => setCitationStyle(event.target.value)}
-            className="border border-black bg-white px-2 py-1"
+            className={selectClass}
           >
             {CITATION_STYLES.map((style) => (
               <option key={style} value={style}>
@@ -221,8 +230,8 @@ export default function PreferencesForm({
           </select>
         </label>
 
-        <fieldset className="flex flex-col gap-1">
-          <legend className="font-medium">Sources</legend>
+        <fieldset className="mt-2 flex flex-col gap-2">
+          <legend className={`mb-2 ${labelClass}`}>Sources</legend>
           {SOURCES.map((source) => (
             <label key={source.value} className="flex items-center gap-2">
               <input
@@ -234,53 +243,50 @@ export default function PreferencesForm({
                     [source.value]: event.target.checked,
                   }))
                 }
-                className="accent-black"
+                className={checkboxClass}
               />
               <span>{source.label}</span>
             </label>
           ))}
-          <span className="text-sm">Queries go only to enabled providers.</span>
+          <span className={hintClass}>Queries go only to enabled providers.</span>
           {noneEnabled && (
-            <span className="border border-black p-2 text-sm">
-              No providers are enabled, so searches will return nothing.
-            </span>
+            <Notice
+              tone="warning"
+              message="No providers are enabled, so searches will return nothing."
+            />
           )}
         </fieldset>
 
-        <div className="flex items-center gap-3">
-          <button
-            type="submit"
-            disabled={saving}
-            className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
-          >
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <Button type="submit" variant="primary" disabled={saving}>
             {saving ? "Saving…" : "Save"}
-          </button>
-          {status.kind === "saved" && <span>Saved</span>}
+          </Button>
+          {status.kind === "saved" && <Notice tone="success" message="Saved" />}
         </div>
 
         {status.kind === "error" && (
-          <p className="border border-black p-3">{status.message}</p>
+          <Notice tone="danger" message={status.message} />
         )}
 
         {status.kind === "saved" && stored && (
-          <dl className="grid grid-cols-[12rem_1fr] gap-y-2 border-t border-black pt-4">
-            <dt className="font-medium">Saved role</dt>
+          <dl className="mt-2 grid grid-cols-[minmax(0,12rem)_1fr] gap-x-4 gap-y-2 border-t border-line pt-6">
+            <dt className={labelClass}>Saved role</dt>
             <dd>{stored.academic_role ?? "Not set"}</dd>
 
-            <dt className="font-medium">Saved institution</dt>
+            <dt className={labelClass}>Saved institution</dt>
             <dd>{stored.institution ?? "Not set"}</dd>
 
-            <dt className="font-medium">Saved interests</dt>
+            <dt className={labelClass}>Saved interests</dt>
             <dd>
               {stored.research_interests.length > 0
                 ? stored.research_interests.join(", ")
                 : "Not set"}
             </dd>
 
-            <dt className="font-medium">Saved citation style</dt>
+            <dt className={labelClass}>Saved citation style</dt>
             <dd>{stored.citation_style}</dd>
 
-            <dt className="font-medium">Saved sources</dt>
+            <dt className={labelClass}>Saved sources</dt>
             <dd>
               {stored.enabled_sources.length > 0
                 ? stored.enabled_sources.map(sourceLabel).join(", ")

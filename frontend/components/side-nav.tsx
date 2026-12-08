@@ -3,7 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-type NavItem = { href: string; label: string; icon: React.ReactNode };
+type NavItem = {
+  href: string;
+  label: string;
+  group: "main" | "account";
+  icon: React.ReactNode;
+};
 
 function Icon({ children }: { children: React.ReactNode }) {
   return (
@@ -29,6 +34,7 @@ export const NAV_ITEMS: ReadonlyArray<NavItem> = [
   {
     href: "/",
     label: "Library",
+    group: "main",
     icon: (
       <Icon>
         <path d="M5 4v16M10 4v16M15 4.5l4 15.5" />
@@ -38,6 +44,7 @@ export const NAV_ITEMS: ReadonlyArray<NavItem> = [
   {
     href: "/search",
     label: "Search",
+    group: "main",
     icon: (
       <Icon>
         <circle cx="11" cy="11" r="7" />
@@ -45,7 +52,34 @@ export const NAV_ITEMS: ReadonlyArray<NavItem> = [
       </Icon>
     ),
   },
+  {
+    href: "/preferences",
+    label: "Preferences",
+    group: "account",
+    icon: (
+      <Icon>
+        <path d="M4 7h8M18 7h2M4 17h2M12 17h8" />
+        <circle cx="15" cy="7" r="3" />
+        <circle cx="9" cy="17" r="3" />
+      </Icon>
+    ),
+  },
+  {
+    href: "/privacy",
+    label: "Privacy",
+    group: "account",
+    icon: (
+      <Icon>
+        <path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z" />
+      </Icon>
+    ),
+  },
 ];
+
+// One list in display order, whatever order the entries are written in.
+const MAIN_ITEMS = NAV_ITEMS.filter((item) => item.group === "main");
+const ACCOUNT_ITEMS = NAV_ITEMS.filter((item) => item.group === "account");
+const ORDERED_ITEMS = [...MAIN_ITEMS, ...ACCOUNT_ITEMS];
 
 function isActive(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/";
@@ -57,12 +91,16 @@ export default function SideNav() {
   const pathname = usePathname();
 
   return (
-    <nav aria-label="Main">
-      <ul className="flex flex-wrap gap-1 md:flex-col">
-        {NAV_ITEMS.map(({ href, label, icon }) => {
+    <nav aria-label="Main" className="md:flex md:flex-1 md:flex-col">
+      <ul className="flex flex-wrap gap-1 md:flex-1 md:flex-col md:flex-nowrap">
+        {ORDERED_ITEMS.map(({ href, label, icon }, index) => {
           const active = isActive(pathname, href);
           return (
-            <li key={href}>
+            <li
+              key={href}
+              // The first account item pushes its group to the bottom.
+              className={index === MAIN_ITEMS.length ? "md:mt-auto" : undefined}
+            >
               <Link
                 href={href}
                 aria-current={active ? "page" : undefined}
