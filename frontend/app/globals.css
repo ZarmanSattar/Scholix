@@ -40,6 +40,8 @@
 @layer base {
   :root {
     color-scheme: light;
+    /* Keeps what is scrolled to clear of the sticky top bar. */
+    scroll-padding-top: 5rem;
   }
 
   body {

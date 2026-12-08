@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -44,15 +45,30 @@ import {
   selectClass,
 } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import {
+  SERVICE_DOWN,
+  SIGN_IN_FAILED,
+  SOMETHING_WRONG,
+  UNREACHABLE,
+  UNREADABLE,
+} from "@/lib/paper-api";
 import { samePaper, type PaperLike } from "@/lib/paper-identity";
 import {
+  clearLastSearch,
   matchSuggestions,
+  readAgreement,
   readDecompose,
   readHistory,
+  readLastScroll,
+  readLastSearch,
   rememberSearch,
   setDecompose,
   subscribeDecompose,
+  writeAgreement,
+  writeLastScroll,
+  writeLastSearch,
 } from "@/lib/search-prefs";
+import { joinWords } from "@/lib/text";
 
 const MAX_QUERY = 300;
 
@@ -88,24 +104,15 @@ type Phase =
 
 type MeOutcome = Account | null;
 
-function agreedKey(sessionId: string): string {
-  return `scholix:search-agreed:${sessionId}`;
-}
-
 function listNames(values: string[]): string {
-  return values.map(sourceLabel).join(", ");
+  return joinWords(values.map(sourceLabel));
 }
 
-function signInFailed(): string {
-  return "Your sign-in was not accepted. Please sign in again.";
-}
-
-function serviceDown(): string {
-  return "The sign-in service is unavailable. Please try again in a moment.";
-}
-
-function unreachable(apiBase: string): string {
-  return `Could not reach the server at ${apiBase}. Is the backend running?`;
+/** Which search a ranking or a sort choice belongs to. */
+function signatureOf(query: string, reply: SearchReply): string {
+  return `${query}\u0000${reply.results
+    .map((paper) => paper.id)
+    .join("\u0001")}`;
 }
 
 /** Marks that the reader agreed with related queries switched on. */
@@ -159,6 +166,9 @@ function sortClass(chosen: boolean): string {
   }`;
 }
 
+/** A paper already in the project, with the id its own page uses. */
+type SavedRow = PaperLike & { id: string };
+
 /** Only the parts of a result that decide whether it is the same paper. */
 function asIdentity(paper: {
   title: string;
@@ -207,6 +217,8 @@ export default function SearchPanel({
   const [reply, setReply] = useState<SearchReply | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [lastQuery, setLastQuery] = useState<string | null>(null);
+  // The filters the results on screen were searched with.
+  const [lastFilters, setLastFilters] = useState<Filters>({});
 
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [draft, setDraft] = useState<FilterDraft>(() => emptyDraft([]));
@@ -214,7 +226,7 @@ export default function SearchPanel({
   // Carries the project it belongs to, so it is never read for another.
   const [saved, setSaved] = useState<{
     projectId: string;
-    papers: PaperLike[];
+    papers: SavedRow[];
   } | null>(null);
   // Keyed by project and paper, so switching project shows fresh buttons
   // without having to clear anything.
@@ -228,7 +240,7 @@ export default function SearchPanel({
   const decomposeOn = useSyncExternalStore(
     subscribeDecompose,
     () => readDecompose(userId),
-    () => true,
+    () => false,
   );
 
   const [modelState, setModelState] = useState<ModelState | null>(null);
@@ -255,7 +267,7 @@ export default function SearchPanel({
   // Counts searches, so a reply or a time limit belonging to an older one
   // can be recognised and ignored.
   const runRef = useRef(0);
-  // Used when sessionStorage is unavailable, so agreement still holds for
+  // Used when localStorage is unavailable, so agreement still holds for
   // the life of this page.
   const remembered = useRef<string[] | null>(null);
 
@@ -280,6 +292,13 @@ export default function SearchPanel({
   // The reply the background ranking is working on.
   const replyRef = useRef<SearchReply | null>(null);
   const lastQueryRef = useRef<string | null>(null);
+  const queryRef = useRef("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // The project whose kept search has been looked for, and how far down
+  // the page it should open.
+  const restoredRef = useRef<string | null | undefined>(undefined);
+  const scrollRef = useRef<number | null>(null);
 
   useEffect(() => {
     const aborts = abortRef;
@@ -321,38 +340,15 @@ export default function SearchPanel({
   }, [getToken]);
 
   const readAgreed = useCallback((): string[] => {
-    if (sessionId) {
-      try {
-        const raw = window.sessionStorage.getItem(agreedKey(sessionId));
-        if (raw !== null) {
-          const parsed: unknown = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            return parsed.filter(
-              (value): value is string => typeof value === "string",
-            );
-          }
-        }
-      } catch {
-        // Fall back to what this page remembers.
-      }
-    }
-    return remembered.current ?? [];
-  }, [sessionId]);
+    return readAgreement(userId) ?? remembered.current ?? [];
+  }, [userId]);
 
   const writeAgreed = useCallback(
     (values: string[]) => {
       remembered.current = values;
-      if (!sessionId) return;
-      try {
-        window.sessionStorage.setItem(
-          agreedKey(sessionId),
-          JSON.stringify(values),
-        );
-      } catch {
-        // Remembering is a convenience; the page copy is enough.
-      }
+      writeAgreement(userId, values);
     },
-    [sessionId],
+    [userId],
   );
 
   const loadAccount = useCallback(
@@ -368,23 +364,20 @@ export default function SearchPanel({
         if (signal.aborted || (caught as Error)?.name === "AbortError") {
           return null;
         }
-        return { kind: "error", message: unreachable(apiBase) };
+        return { kind: "error", message: UNREACHABLE };
       }
 
       if (signal.aborted) return null;
 
       if (response.status === 403) return { kind: "deleting" };
       if (response.status === 401) {
-        return { kind: "error", message: signInFailed() };
+        return { kind: "error", message: SIGN_IN_FAILED };
       }
       if (response.status === 503) {
-        return { kind: "error", message: serviceDown() };
+        return { kind: "error", message: SERVICE_DOWN };
       }
       if (!response.ok) {
-        return {
-          kind: "error",
-          message: `Could not load your source choices (HTTP ${response.status}).`,
-        };
+        return { kind: "error", message: SOMETHING_WRONG };
       }
 
       try {
@@ -401,10 +394,7 @@ export default function SearchPanel({
         };
       } catch {
         if (signal.aborted) return null;
-        return {
-          kind: "error",
-          message: "The server sent a response we could not read.",
-        };
+        return { kind: "error", message: UNREADABLE };
       }
     },
     [apiBase],
@@ -437,7 +427,7 @@ export default function SearchPanel({
       const bearer = await token();
       if (signal.aborted) return;
       if (!bearer) {
-        setAccount({ kind: "error", message: signInFailed() });
+        setAccount({ kind: "error", message: SIGN_IN_FAILED });
         return;
       }
       const outcome = await loadAccount(bearer, signal);
@@ -456,7 +446,7 @@ export default function SearchPanel({
     async (
       projectId: string,
       signal: AbortSignal,
-    ): Promise<PaperLike[] | null> => {
+    ): Promise<SavedRow[] | null> => {
       const bearer = await token();
       if (signal.aborted || !bearer) return null;
 
@@ -470,9 +460,9 @@ export default function SearchPanel({
           },
         );
         if (signal.aborted || !response.ok) return null;
-        const rows = (await response.json()) as PaperLike[];
+        const rows = (await response.json()) as SavedRow[];
         if (signal.aborted) return null;
-        return rows.map(asIdentity);
+        return rows.map((row) => ({ ...asIdentity(row), id: row.id }));
       } catch {
         // The server stays the authority; without this list the buttons
         // simply all read "Save".
@@ -518,7 +508,7 @@ export default function SearchPanel({
 
     const bearer = await token();
     if (!bearer) {
-      fail(signInFailed());
+      fail(SIGN_IN_FAILED);
       return;
     }
 
@@ -537,7 +527,7 @@ export default function SearchPanel({
         },
       );
     } catch {
-      fail(unreachable(apiBase));
+      fail(UNREACHABLE);
       return;
     }
 
@@ -555,28 +545,42 @@ export default function SearchPanel({
       }
       fail(
         response.status === 401
-          ? signInFailed()
+          ? SIGN_IN_FAILED
           : response.status === 503
-            ? serviceDown()
+            ? SERVICE_DOWN
             : response.status === 403
               ? "Your account is being deleted."
               : response.status === 404
                 ? "That project could not be found."
                 : response.status === 422
                   ? "This paper could not be saved."
-                  : `Could not save the paper (HTTP ${response.status}).`,
+                  : SOMETHING_WRONG,
       );
       return;
     }
 
+    // The reply carries the id of the saved paper's own page. Without it
+    // the paper is saved all the same, only not linked.
+    let id = "";
+    try {
+      const body = (await response.json()) as { id?: unknown };
+      if (typeof body.id === "string") id = body.id;
+    } catch {
+      id = "";
+    }
+
     setSaveStates((current) => ({ ...current, [key]: "saved" }));
     setSaved((current) =>
-      current !== null && current.projectId === projectId
-        ? {
+      // The reader may have moved to another project in the meantime.
+      current !== null && current.projectId !== projectId
+        ? current
+        : {
             projectId,
-            papers: [...current.papers, asIdentity(paper)],
-          }
-        : current,
+            papers: [
+              ...(current?.papers ?? []),
+              { ...asIdentity(paper), id },
+            ],
+          },
     );
   }
 
@@ -665,9 +669,7 @@ export default function SearchPanel({
 
   const rankSignature = useMemo(() => {
     if (reply === null || lastQuery === null) return "";
-    return `${lastQuery}\u0000${reply.results
-      .map((paper) => paper.id)
-      .join("\u0001")}`;
+    return signatureOf(lastQuery, reply);
   }, [reply, lastQuery]);
 
   // Latest values for the ranking driver, which must not restart when
@@ -675,6 +677,7 @@ export default function SearchPanel({
   useEffect(() => {
     replyRef.current = reply;
     lastQueryRef.current = lastQuery;
+    queryRef.current = query;
   });
 
   // Results are shown straight away; this prepares the relevance order
@@ -707,7 +710,7 @@ export default function SearchPanel({
         const bearer = await token();
         if (stale()) return;
         if (!bearer) {
-          giveUp(signInFailed());
+          giveUp(SIGN_IN_FAILED);
           return;
         }
 
@@ -735,7 +738,7 @@ export default function SearchPanel({
           if (stale()) return;
           if (!response.ok) {
             giveUp(
-              response.status === 401 ? signInFailed() : RANK_FAILED,
+              response.status === 401 ? SIGN_IN_FAILED : RANK_FAILED,
             );
             return;
           }
@@ -835,7 +838,7 @@ export default function SearchPanel({
     } catch (caught) {
       if (gone() || (caught as Error)?.name === "AbortError") return;
       setPhase({ kind: "idle" });
-      setSearchError(unreachable(apiBase));
+      setSearchError(UNREACHABLE);
       return;
     }
 
@@ -861,11 +864,11 @@ export default function SearchPanel({
       } else if (response.status === 422) {
         message = "Use 1 to 300 characters.";
       } else if (response.status === 401) {
-        message = signInFailed();
+        message = SIGN_IN_FAILED;
       } else if (response.status === 503) {
-        message = serviceDown();
+        message = SERVICE_DOWN;
       } else {
-        message = `Something went wrong with the search (HTTP ${response.status}).`;
+        message = SOMETHING_WRONG;
       }
       if (gone()) return;
       setPhase({ kind: "idle" });
@@ -876,15 +879,18 @@ export default function SearchPanel({
     try {
       const loaded = (await response.json()) as SearchReply;
       if (gone()) return;
+      // New results start where the reader is, not where old ones were left.
+      scrollRef.current = null;
       setReply(loaded);
       setLastQuery(text);
+      setLastFilters(filters);
       setPhase({ kind: "done" });
       // A finished search is worth offering back in this tab.
       setHistory(rememberSearch(sessionId, text));
     } catch {
       if (gone()) return;
       setPhase({ kind: "idle" });
-      setSearchError("The server sent a response we could not read.");
+      setSearchError(UNREADABLE);
     }
   }
 
@@ -901,7 +907,7 @@ export default function SearchPanel({
       if (gone()) return;
       if (!bearer) {
         setPhase({ kind: "idle" });
-        setSearchError(signInFailed());
+        setSearchError(SIGN_IN_FAILED);
         return;
       }
 
@@ -1001,6 +1007,124 @@ export default function SearchPanel({
     return () => window.clearTimeout(timer);
   }, [draftKey]);
 
+  // ---------------------------------------------------- the kept search
+
+  const sorted = rankSignature !== "" && sortedFor === rankSignature;
+  const readyAccount = account?.kind === "ready" ? account : null;
+
+  // Bring back this project's last search when there is nothing on screen.
+  // Results that are on screen stay there when the project changes, so
+  // they can still be saved to the new one.
+  useEffect(() => {
+    if (readyAccount === null || projectsStatus === "loading") return;
+    const sourcesOn = readyAccount.enabled;
+    let left = false;
+
+    async function restore() {
+      // After the effects of this render, which set the filters up.
+      await Promise.resolve();
+      if (left || restoredRef.current === activeId) return;
+      restoredRef.current = activeId;
+      if (
+        replyRef.current !== null ||
+        submittedRef.current !== null ||
+        queryRef.current !== ""
+      ) {
+        return;
+      }
+      const last = readLastSearch(userId, activeId);
+      if (last === null) return;
+
+      let kept = draftFromFilters(last.filters, sourcesOn);
+      // Every source it used has since been switched off.
+      if (kept.sources.length === 0) kept = { ...kept, sources: sourcesOn };
+
+      // Recorded as already sent, so restoring never searches by itself.
+      submittedRef.current = last.query;
+      sentFiltersRef.current = JSON.stringify(
+        checkDraft(kept, sourcesOn).filters ?? {},
+      );
+      scrollRef.current = readLastScroll(userId, activeId);
+
+      setQuery(last.query);
+      setDraft(kept);
+      setReply(last.reply);
+      setLastQuery(last.query);
+      setLastFilters(last.filters);
+      setSortedFor(last.sorted ? signatureOf(last.query, last.reply) : null);
+      setPhase({ kind: "done" });
+    }
+
+    void restore();
+    return () => {
+      left = true;
+    };
+  }, [readyAccount, projectsStatus, activeId, userId]);
+
+  // Keep whatever is on screen, under the project it is on screen for.
+  useEffect(() => {
+    if (reply === null || lastQuery === null || projectsStatus === "loading") {
+      return;
+    }
+    writeLastSearch(userId, activeId, {
+      query: lastQuery,
+      filters: lastFilters,
+      reply,
+      sorted,
+    });
+  }, [reply, lastQuery, lastFilters, sorted, userId, activeId, projectsStatus]);
+
+  // A layout effect, because its clean-up runs before the next page has
+  // replaced this one and changed the scroll position.
+  useLayoutEffect(() => {
+    const keep = () => {
+      // Not while there is nothing on screen, or before the kept position
+      // has been used.
+      if (replyRef.current === null || scrollRef.current !== null) return;
+      writeLastScroll(userId, activeId, window.scrollY);
+    };
+    window.addEventListener("pagehide", keep);
+    return () => {
+      window.removeEventListener("pagehide", keep);
+      keep();
+    };
+  }, [userId, activeId]);
+
+  // Runs once the kept results are on the page. In relevance order it
+  // waits for that order too.
+  const settledOrder =
+    sortedFor === null || (ranked !== null && ranked.state.state !== "working");
+  useEffect(() => {
+    if (reply === null || scrollRef.current === null || !settledOrder) return;
+    const top = scrollRef.current;
+    scrollRef.current = null;
+    // Unless the reader has already started scrolling.
+    if (window.scrollY === 0) window.scrollTo(0, top);
+  }, [reply, settledOrder]);
+
+  /** Start over: no query, filters or results, here or kept. */
+  function clearSearch() {
+    // Only a search is dropped: the same controller also carries the first
+    // load of the sources, which must finish.
+    if (phase.kind === "searching") abortRef.current?.abort();
+    runRef.current += 1;
+    stopTimer();
+    stopAutoTimer();
+    submittedRef.current = null;
+    sentFiltersRef.current = null;
+    scrollRef.current = null;
+    closeSuggestions();
+    setQuery("");
+    setDraft(emptyDraft(enabled));
+    setReply(null);
+    setLastQuery(null);
+    setSearchError(null);
+    setPhase({ kind: "idle" });
+    clearLastSearch(userId, activeId);
+    // The button goes away with the search.
+    inputRef.current?.focus();
+  }
+
   const awaitingAgreement = phase.kind === "confirm";
 
   // The box decides whether anything is sent, so make sure it is seen and
@@ -1040,6 +1164,9 @@ export default function SearchPanel({
   const failed = reply
     ? reply.sources.filter((entry) => entry.status !== "ok")
     : [];
+  // Said on a line of its own, apart from sources that really failed.
+  const limited = failed.filter((entry) => entry.status === "rate_limited");
+  const broken = failed.filter((entry) => entry.status !== "rate_limited");
   const answered = reply
     ? reply.sources.some((entry) => entry.status === "ok")
     : false;
@@ -1054,7 +1181,6 @@ export default function SearchPanel({
         : { state: "idle" },
     [ranked, rankSignature],
   );
-  const sorted = rankSignature !== "" && sortedFor === rankSignature;
 
   const relevance = useMemo(() => {
     if (rankState.state !== "ready") return undefined;
@@ -1129,6 +1255,13 @@ export default function SearchPanel({
           },
           errorFor: (paper: Paper) =>
             saveErrors[saveKey(activeId, paper.id)] ?? null,
+          hrefFor: (paper: Paper) => {
+            if (saved === null || saved.projectId !== activeId) return null;
+            const row = saved.papers.find(
+              (entry) => entry.id !== "" && samePaper(asIdentity(paper), entry),
+            );
+            return row === undefined ? null : `/papers/${activeId}/${row.id}`;
+          },
           onSave: (paper: Paper) => {
             void savePaper(paper);
           },
@@ -1146,6 +1279,23 @@ export default function SearchPanel({
     }
     return "No papers matched your search.";
   }
+
+  const retryButton = (
+    <Button
+      type="button"
+      variant="secondary"
+      onClick={() => {
+        if (lastQuery === null || busy) return;
+        if (checked.filters === null) return;
+        stopAutoTimer();
+        submittedRef.current = lastQuery;
+        void begin(lastQuery, checked.filters);
+      }}
+      disabled={lastQuery === null || busy}
+    >
+      Retry
+    </Button>
+  );
 
   if (account?.kind === "deleting") {
     return (
@@ -1199,6 +1349,7 @@ export default function SearchPanel({
                   <path d="m20 20-4-4" />
                 </svg>
                 <input
+                  ref={inputRef}
                   type="text"
                   value={query}
                   maxLength={MAX_QUERY}
@@ -1289,6 +1440,16 @@ export default function SearchPanel({
               )}
               {checked.filters === null && " (check values)"}
             </Button>
+            {(reply !== null || query !== "") && (
+              <Button
+                type="button"
+                variant="ghost"
+                aria-label="Clear the search and its results"
+                onClick={clearSearch}
+              >
+                Clear
+              </Button>
+            )}
           </div>
 
           <label className="flex items-center gap-2">
@@ -1379,7 +1540,7 @@ export default function SearchPanel({
           <SearchFilters
             draft={draft}
             enabled={enabled}
-            problems={checked.problems}
+            errors={checked.errors}
             onChange={setDraft}
             onClear={() => setDraft(emptyDraft(enabled))}
           />
@@ -1481,8 +1642,12 @@ export default function SearchPanel({
           {reply.decomposition.status === "used" && (
             <p className={hintClass}>
               Also searched: {reply.decomposition.subqueries.join("; ")} — sent
-              to {listNames(reply.decomposition.sent_to)}, took{" "}
-              {reply.decomposition.seconds.toFixed(1)}s.
+              to {listNames(reply.decomposition.sent_to)},{" "}
+              {/* Related queries the server remembered took no time. */}
+              {reply.decomposition.seconds < 0.05
+                ? "cached"
+                : `took ${reply.decomposition.seconds.toFixed(1)}s`}
+              .
             </p>
           )}
           {/* The model answered, but nothing it offered was usable. */}
@@ -1505,35 +1670,33 @@ export default function SearchPanel({
 
           <SourceStatusList sources={reply.sources} />
 
-          {reply.partial && (
+          {limited.length > 0 && (
+            <Notice
+              tone="warning"
+              message={limited.map((entry) => (
+                <p key={entry.source}>
+                  {sourceLabel(entry.source)} is busy right now, so its results
+                  are missing. Try again in a minute.
+                </p>
+              ))}
+              action={broken.length === 0 && retryButton}
+            />
+          )}
+
+          {broken.length > 0 && (
             <Notice
               tone="danger"
               message={
                 <p>
                   These sources could not answer:{" "}
-                  {listNames(failed.map((entry) => entry.source))}.
+                  {listNames(broken.map((entry) => entry.source))}.
                   {/* With nothing to show, pointing at results below would be
                       wrong, so that sentence is left out. */}
                   {!noResults &&
                     " Results from the other sources are shown below."}
                 </p>
               }
-              action={
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => {
-                    if (lastQuery === null || busy) return;
-                    if (checked.filters === null) return;
-                    stopAutoTimer();
-                    submittedRef.current = lastQuery;
-                    void begin(lastQuery, checked.filters);
-                  }}
-                  disabled={lastQuery === null || busy}
-                >
-                  Retry
-                </Button>
-              }
+              action={retryButton}
             />
           )}
 
@@ -1548,8 +1711,12 @@ export default function SearchPanel({
             {/* Nothing is reordered until the reader asks for it. */}
             {rankState.state === "working" && (
               <p className={hintClass}>
-                Preparing relevance order: {rankState.done} of{" "}
-                {rankState.total}
+                {/* The server counts papers with identical text once. The
+                    repeats are added back, so this ends on the same number
+                    as the total above. */}
+                Preparing relevance order:{" "}
+                {rankState.done + reply.results.length - rankState.total} of{" "}
+                {reply.results.length}
               </p>
             )}
 

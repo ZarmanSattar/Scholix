@@ -37,7 +37,7 @@ export const NAV_ITEMS: ReadonlyArray<NavItem> = [
     group: "main",
     icon: (
       <Icon>
-        <path d="M5 4v16M10 4v16M15 4.5l4 15.5" />
+        <path d="M3 4h5v16H3zM8 4h5v16H8zM3 8h10M14.6 5.3l3.9-1 3.8 14.6-3.9 1z" />
       </Icon>
     ),
   },

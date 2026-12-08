@@ -2,16 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { authorLine } from "@/components/search-results";
-import { Button, buttonClasses } from "@/components/ui/button";
+import { authorLine, YearVenue } from "@/components/search-results";
+import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
 import { StatTile } from "@/components/ui/stat-tile";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
+import { moveFocus } from "@/lib/focus";
 import {
   isActive,
   SERVICE_DOWN,
   SIGN_IN_FAILED,
+  SOMETHING_WRONG,
+  UNREACHABLE,
   UNREADABLE,
   useBearer,
   wasAborted,
@@ -68,19 +71,20 @@ const STATUS_TONES = new Map<string, StatusTone>([
   ["failed", "danger"],
 ]);
 
-function unreachable(apiBase: string): string {
-  return `Could not reach the server at ${apiBase}. Is the backend running?`;
-}
-
-function messageFor(statusCode: number, apiBase: string): string {
+function messageFor(statusCode: number): string {
   if (statusCode === 401) return SIGN_IN_FAILED;
   if (statusCode === 503) return SERVICE_DOWN;
   if (statusCode === 403) {
     return "Your account is being deleted, so saved papers are unavailable.";
   }
   if (statusCode === 404) return "That project could not be found.";
-  return `Something went wrong (HTTP ${statusCode}). The server is at ${apiBase}.`;
+  return SOMETHING_WRONG;
 }
+
+/** `missing` means the address does not lead to one of the reader's projects. */
+type PapersOutcome =
+  | { rows: SavedPaper[] }
+  | { error: string; missing?: boolean };
 
 /** Read one project's papers. Returns null if aborted. */
 export function fetchSavedPapers(
@@ -88,8 +92,8 @@ export function fetchSavedPapers(
   bearer: () => Promise<string | null>,
   projectId: string,
   outer: AbortSignal,
-): Promise<{ rows: SavedPaper[] } | { error: string } | null> {
-  return withTimeout<{ rows: SavedPaper[] } | { error: string }>(
+): Promise<PapersOutcome | null> {
+  return withTimeout<PapersOutcome>(
     outer,
     async (signal) => {
       const token = await bearer();
@@ -109,10 +113,15 @@ export function fetchSavedPapers(
         );
       } catch (caught) {
         if (wasAborted(caught, signal)) return null;
-        return { error: unreachable(apiBase) };
+        return { error: UNREACHABLE };
       }
       if (signal.aborted) return null;
-      if (!response.ok) return { error: messageFor(response.status, apiBase) };
+      if (!response.ok) {
+        return {
+          error: messageFor(response.status),
+          missing: response.status === 404 || response.status === 422,
+        };
+      }
 
       try {
         return { rows: (await response.json()) as SavedPaper[] };
@@ -121,6 +130,103 @@ export function fetchSavedPapers(
       }
     },
   );
+}
+
+/**
+ * Remove one paper. Returns an error to show, or null once it is gone.
+ *
+ * Leaving the page does not stop a removal, so only the time limit does.
+ */
+export async function removeSavedPaper(
+  apiBase: string,
+  bearer: () => Promise<string | null>,
+  projectId: string,
+  paperId: string,
+): Promise<string | null> {
+  const outcome = await withTimeout<{ error: string | null }>(
+    new AbortController().signal,
+    async (signal) => {
+      const token = await bearer();
+      if (signal.aborted) return null;
+      if (!token) return { error: SIGN_IN_FAILED };
+
+      let response: Response;
+      try {
+        response = await fetch(
+          `${apiBase}/api/v1/projects/${projectId}/papers/${paperId}`,
+          {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${token}` },
+            signal,
+          },
+        );
+      } catch {
+        return { error: UNREACHABLE };
+      }
+
+      // A paper that is already gone is simply gone.
+      return {
+        error:
+          response.ok || response.status === 404
+            ? null
+            : messageFor(response.status),
+      };
+    },
+  );
+  return outcome?.error ?? null;
+}
+
+/** The question asked before a paper is removed. */
+export function RemoveConfirm({
+  title,
+  removing,
+  onRemove,
+  onKeep,
+}: {
+  title: string;
+  removing: boolean;
+  onRemove: () => void;
+  onKeep: () => void;
+}) {
+  // Marked busy rather than disabled while removing, because a disabled
+  // button would drop the keyboard on to nothing.
+  return (
+    <Notice
+      tone="warning"
+      message={
+        <p className="break-words">
+          Remove “{title}”? Its PDF and summaries are deleted too.
+        </p>
+      }
+      action={
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="danger"
+            size="sm"
+            aria-disabled={removing}
+            onClick={() => {
+              if (!removing) onRemove();
+            }}
+          >
+            {removing ? "Removing…" : "Yes, remove it"}
+          </Button>
+          <Button
+            size="sm"
+            aria-disabled={removing}
+            onClick={() => {
+              if (!removing) onKeep();
+            }}
+          >
+            Keep it
+          </Button>
+        </div>
+      }
+    />
+  );
+}
+
+function removeButtonId(paperId: string): string {
+  return `remove-${paperId}`;
 }
 
 /**
@@ -166,11 +272,9 @@ function Chip({ children }: { children: React.ReactNode }) {
 export default function SavedPapers({
   apiBase,
   projectId,
-  projectName,
 }: {
   apiBase: string;
   projectId: string;
-  projectName: string;
 }) {
   const bearer = useBearer();
 
@@ -179,6 +283,29 @@ export default function SavedPapers({
   const [reloads, setReloads] = useState(0);
   const [removing, setRemoving] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
+
+  const rows = papers ?? [];
+
+  const list = useRef<HTMLUListElement | null>(null);
+  const heading = useRef<HTMLSpanElement | null>(null);
+  // Where the keyboard goes once the question is off the screen: a paper's
+  // Remove button, or the list heading for null.
+  const focusNext = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    const next = focusNext.current;
+    if (next === undefined) return;
+    focusNext.current = undefined;
+    const button =
+      next === null ? null : document.getElementById(removeButtonId(next));
+    moveFocus(button ?? heading.current, list.current);
+  });
+
+  /** The paper in the row below this one, if there is one. */
+  function rowBelow(paperId: string): string | null {
+    const index = rows.findIndex((row) => row.id === paperId);
+    return rows[index + 1]?.id ?? null;
+  }
 
   // The project a reply belongs to, so a late answer for the project the
   // reader has just left cannot replace the new list.
@@ -212,51 +339,21 @@ export default function SavedPapers({
   }, [apiBase, bearer, projectId, reloads]);
 
   async function remove(paperId: string) {
-    setConfirming(null);
     setRemoving(paperId);
     setError(null);
 
-    // Leaving the page does not stop a removal, so nothing aborts this
-    // signal; only the time limit applies.
-    const outcome = await withTimeout<{ done: true } | { error: string }>(
-      new AbortController().signal,
-      async (signal) => {
-        const token = await bearer();
-        if (signal.aborted) return null;
-        if (!token) return { error: SIGN_IN_FAILED };
-
-        let response: Response;
-        try {
-          response = await fetch(
-            `${apiBase}/api/v1/projects/${projectId}/papers/${paperId}`,
-            {
-              method: "DELETE",
-              headers: { Authorization: `Bearer ${token}` },
-              signal,
-            },
-          );
-        } catch {
-          return { error: unreachable(apiBase) };
-        }
-
-        // A paper that is already gone is simply gone.
-        if (!response.ok && response.status !== 404) {
-          return { error: messageFor(response.status, apiBase) };
-        }
-        return { done: true };
-      },
-    );
+    const failed = await removeSavedPaper(apiBase, bearer, projectId, paperId);
 
     setRemoving(null);
-    if (outcome === null) return;
-    if ("error" in outcome) {
-      setError(outcome.error);
+    if (failed !== null) {
+      setError(failed);
       return;
     }
+    focusNext.current = rowBelow(paperId);
+    setConfirming(null);
     setPapers((rows) => (rows ?? []).filter((row) => row.id !== paperId));
   }
 
-  const rows = papers ?? [];
   // A failed load leaves an empty list, which must not be counted as one.
   const loaded = papers !== null && (error === null || rows.length > 0);
 
@@ -299,28 +396,26 @@ export default function SavedPapers({
               label="Full text ready"
               value={rows.filter((row) => row.status === "ready").length}
             />
-            <StatTile label="Being read" value={rows.filter(beingRead).length} />
+            <StatTile label="Reading now" value={rows.filter(beingRead).length} />
           </div>
 
           <Card as="section">
             <CardHeader
-              title="Saved papers"
-              description={`${rows.length} ${
-                rows.length === 1 ? "paper" : "papers"
-              } in ${projectName}`}
+              title={
+                <span ref={heading} tabIndex={-1}>
+                  Papers
+                </span>
+              }
             />
 
             {rows.length === 0 && (
-              <div className="flex flex-col items-start gap-4 p-5">
-                <p>No saved papers yet. Save papers from the Search page.</p>
-                <Link href="/search" className={buttonClasses("secondary")}>
-                  Find papers
-                </Link>
-              </div>
+              <p className="p-5">
+                Nothing here yet. Papers you save from Search appear here.
+              </p>
             )}
 
             {rows.length > 0 && (
-              <ul className="divide-y divide-line">
+              <ul ref={list} className="divide-y divide-line">
                 {rows.map((paper) => (
                   <li key={paper.id} className="flex flex-col gap-3 px-5 py-4">
                     <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-6">
@@ -336,11 +431,7 @@ export default function SavedPapers({
                         <p className="text-sm text-muted">
                           {authorLine(paper.authors)}
                         </p>
-                        <p className="text-sm text-muted">
-                          {paper.year ?? "Year unknown"}
-                          {" · "}
-                          {paper.venue ?? "Venue unknown"}
-                        </p>
+                        <YearVenue year={paper.year} venue={paper.venue} />
                         {(paper.open_access === true ||
                           paper.has_pdf === true) && (
                           <div className="mt-1 flex flex-wrap gap-2">
@@ -357,6 +448,7 @@ export default function SavedPapers({
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
                         <PaperBadges paper={paper} />
                         <Button
+                          id={removeButtonId(paper.id)}
                           variant="ghost"
                           size="sm"
                           aria-label={`Remove ${paper.title}`}
@@ -369,32 +461,14 @@ export default function SavedPapers({
                     </div>
 
                     {confirming === paper.id && (
-                      <Notice
-                        tone="warning"
-                        message={
-                          <p>
-                            Remove &quot;{paper.title}&quot; from this project?
-                            The paper stays available in search.
-                          </p>
-                        }
-                        action={
-                          <div className="flex flex-wrap gap-2">
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              onClick={() => void remove(paper.id)}
-                              disabled={removing !== null}
-                            >
-                              Yes, remove it
-                            </Button>
-                            <Button
-                              size="sm"
-                              onClick={() => setConfirming(null)}
-                            >
-                              Keep it
-                            </Button>
-                          </div>
-                        }
+                      <RemoveConfirm
+                        title={paper.title}
+                        removing={removing === paper.id}
+                        onRemove={() => void remove(paper.id)}
+                        onKeep={() => {
+                          focusNext.current = paper.id;
+                          setConfirming(null);
+                        }}
                       />
                     )}
                   </li>

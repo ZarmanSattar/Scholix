@@ -1,14 +1,20 @@
 /**
  * Small things the search page remembers.
  *
- * The decomposition choice is remembered per user, and the searches
- * finished in this tab are remembered per sign-in session. Both are
- * conveniences, so every access is guarded and a failure simply means
+ * The decomposition choice and the search agreement are remembered per
+ * user. The searches finished in this tab are remembered per sign-in
+ * session, and the last one, with its results, per user and project. All
+ * are conveniences, so every access is guarded and a failure simply means
  * nothing is remembered.
  */
 
+import type { Filters } from "@/components/search-filters";
+import type { SearchReply } from "@/components/search-results";
+
 const DECOMPOSE_PREFIX = "scholix:decompose:";
 const HISTORY_PREFIX = "scholix:recent-searches:";
+const AGREED_PREFIX = "scholix:search-agreed:";
+const LAST_PREFIX = "scholix:last-search:";
 
 /** How many finished searches this tab offers back as suggestions. */
 export const MAX_HISTORY = 20;
@@ -17,12 +23,12 @@ export function decomposeKey(userId: string): string {
   return `${DECOMPOSE_PREFIX}${userId}`;
 }
 
-/** On unless this user has turned it off. */
+/** Off unless this user has turned it on. */
 export function readDecompose(userId: string): boolean {
   try {
-    return window.localStorage.getItem(decomposeKey(userId)) !== "off";
+    return window.localStorage.getItem(decomposeKey(userId)) === "on";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -90,6 +96,148 @@ export function rememberSearch(
     // Remembering is optional.
   }
   return kept;
+}
+
+// ---------------------------------------------------------- the agreement
+
+/** What this user has agreed to send, or null if nothing is stored. */
+export function readAgreement(userId: string): string[] | null {
+  try {
+    const raw = window.localStorage.getItem(`${AGREED_PREFIX}${userId}`);
+    const parsed: unknown = raw === null ? null : JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter((value): value is string => typeof value === "string");
+  } catch {
+    return null;
+  }
+}
+
+export function writeAgreement(userId: string, values: string[]): void {
+  try {
+    window.localStorage.setItem(
+      `${AGREED_PREFIX}${userId}`,
+      JSON.stringify(values),
+    );
+  } catch {
+    // Remembering is optional: the page keeps its own copy.
+  }
+}
+
+// -------------------------------------------------------- the last search
+
+export type LastSearch = {
+  query: string;
+  filters: Filters;
+  reply: SearchReply;
+  /** Whether the results were in relevance order. */
+  sorted: boolean;
+};
+
+// With no project yet, the search is kept under a name of its own.
+function lastKey(userId: string, projectId: string | null): string {
+  return `${LAST_PREFIX}${userId}:${projectId ?? "none"}`;
+}
+
+// Kept apart from the results, so leaving the page rewrites one number.
+function scrollKey(userId: string, projectId: string | null): string {
+  return `${lastKey(userId, projectId)}:scroll`;
+}
+
+function dropLastSearches(prefix: string): void {
+  try {
+    for (const key of Object.keys(window.sessionStorage)) {
+      if (key.startsWith(prefix)) window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Nothing to clean up if storage is unavailable.
+  }
+}
+
+export function readLastSearch(
+  userId: string,
+  projectId: string | null,
+): LastSearch | null {
+  try {
+    const raw = window.sessionStorage.getItem(lastKey(userId, projectId));
+    if (raw === null) return null;
+    const held = JSON.parse(raw) as LastSearch;
+    return typeof held?.query === "string" &&
+      typeof held.filters === "object" &&
+      held.filters !== null &&
+      Array.isArray(held.reply?.results)
+      ? held
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastSearch(
+  userId: string,
+  projectId: string | null,
+  last: LastSearch,
+): void {
+  const key = lastKey(userId, projectId);
+  const text = JSON.stringify(last);
+  try {
+    window.sessionStorage.setItem(key, text);
+  } catch {
+    // Full: make room by dropping the other projects' searches, and this
+    // project's older one, which must not come back in its place.
+    dropLastSearches(LAST_PREFIX);
+    try {
+      window.sessionStorage.setItem(key, text);
+    } catch {
+      // Remembering is optional.
+    }
+  }
+}
+
+export function clearLastSearch(
+  userId: string,
+  projectId: string | null,
+): void {
+  dropLastSearches(lastKey(userId, projectId));
+}
+
+/** How far down the results the reader was. */
+export function readLastScroll(
+  userId: string,
+  projectId: string | null,
+): number {
+  try {
+    return Number(
+      window.sessionStorage.getItem(scrollKey(userId, projectId)) ?? 0,
+    );
+  } catch {
+    return 0;
+  }
+}
+
+export function writeLastScroll(
+  userId: string,
+  projectId: string | null,
+  top: number,
+): void {
+  try {
+    window.sessionStorage.setItem(
+      scrollKey(userId, projectId),
+      String(Math.round(top)),
+    );
+  } catch {
+    // Remembering is optional.
+  }
+}
+
+/** Drop everything the search page kept for a user who is being deleted. */
+export function forgetSearches(userId: string): void {
+  dropLastSearches(`${LAST_PREFIX}${userId}:`);
+  try {
+    window.localStorage.removeItem(`${AGREED_PREFIX}${userId}`);
+    window.localStorage.removeItem(decomposeKey(userId));
+  } catch {
+    // Nothing to clean up if storage is unavailable.
+  }
 }
 
 /**

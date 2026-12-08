@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
   checkboxClass,
+  errorClass,
   hintClass,
   inputClass,
   labelClass,
@@ -149,9 +150,14 @@ function wholeNumber(text: string): number | null {
   return Number.isSafeInteger(value) ? value : null;
 }
 
+/** What is wrong, under the field it belongs to. */
+export type FilterErrors = Partial<
+  Record<"yearFrom" | "yearTo" | "minCitations" | "venue" | "sources", string>
+>;
+
 export type Checked = {
   filters: Filters | null;
-  problems: string[];
+  errors: FilterErrors;
 };
 
 /**
@@ -161,7 +167,7 @@ export type Checked = {
  * reaches the network.
  */
 export function checkDraft(draft: FilterDraft, enabled: string[]): Checked {
-  const problems: string[] = [];
+  const errors: FilterErrors = {};
   const filters: Filters = {};
 
   const yearFrom = draft.yearFrom.trim();
@@ -172,7 +178,7 @@ export function checkDraft(draft: FilterDraft, enabled: string[]): Checked {
   if (yearFrom !== "") {
     from = wholeNumber(yearFrom);
     if (from === null || from < YEAR_MIN || from > YEAR_MAX) {
-      problems.push(`Year from must be between ${YEAR_MIN} and ${YEAR_MAX}.`);
+      errors.yearFrom = `Year from must be between ${YEAR_MIN} and ${YEAR_MAX}.`;
     } else {
       filters.year_from = from;
     }
@@ -180,7 +186,7 @@ export function checkDraft(draft: FilterDraft, enabled: string[]): Checked {
   if (yearTo !== "") {
     to = wholeNumber(yearTo);
     if (to === null || to < YEAR_MIN || to > YEAR_MAX) {
-      problems.push(`Year to must be between ${YEAR_MIN} and ${YEAR_MAX}.`);
+      errors.yearTo = `Year to must be between ${YEAR_MIN} and ${YEAR_MAX}.`;
     } else {
       filters.year_to = to;
     }
@@ -190,7 +196,7 @@ export function checkDraft(draft: FilterDraft, enabled: string[]): Checked {
     filters.year_to !== undefined &&
     filters.year_from > filters.year_to
   ) {
-    problems.push("Year from must not be later than year to.");
+    errors.yearFrom = "Year from must not be later than year to.";
   }
 
   if (draft.types.length > 0) filters.types = [...draft.types];
@@ -199,9 +205,7 @@ export function checkDraft(draft: FilterDraft, enabled: string[]): Checked {
   if (citations !== "") {
     const value = wholeNumber(citations);
     if (value === null || value < CITATIONS_MIN || value > CITATIONS_MAX) {
-      problems.push(
-        `Minimum citations must be a whole number between ${CITATIONS_MIN} and ${CITATIONS_MAX}.`,
-      );
+      errors.minCitations = `Minimum citations must be a whole number between ${CITATIONS_MIN} and ${CITATIONS_MAX.toLocaleString("en-US")}.`;
     } else {
       filters.min_citations = value;
     }
@@ -215,7 +219,7 @@ export function checkDraft(draft: FilterDraft, enabled: string[]): Checked {
   const venue = draft.venue.trim().replace(/\s+/g, " ");
   if (venue !== "") {
     if (venue.length > VENUE_MAX) {
-      problems.push(`Venue must be ${VENUE_MAX} characters or fewer.`);
+      errors.venue = `Venue must be ${VENUE_MAX} characters or fewer.`;
     } else {
       filters.venue = venue;
     }
@@ -223,14 +227,13 @@ export function checkDraft(draft: FilterDraft, enabled: string[]): Checked {
 
   const ticked = enabled.filter((name) => draft.sources.includes(name));
   if (enabled.length > 0 && ticked.length === 0) {
-    problems.push("Tick at least one source.");
+    errors.sources = "Tick at least one source.";
   } else if (ticked.length < enabled.length) {
     // Only narrow when something has actually been left out.
     filters.sources = ticked;
   }
 
-  if (problems.length > 0) return { filters: null, problems };
-  return { filters, problems: [] };
+  return { filters: Object.keys(errors).length > 0 ? null : filters, errors };
 }
 
 /** How many filters the reader has switched on. */
@@ -248,21 +251,47 @@ export function countFilters(filters: Filters): number {
   return count;
 }
 
+function errorId(field: keyof FilterErrors): string {
+  return `filter-error-${field}`;
+}
+
+function FieldError({
+  field,
+  errors,
+}: {
+  field: keyof FilterErrors;
+  errors: FilterErrors;
+}) {
+  if (errors[field] === undefined) return null;
+  return (
+    <span id={errorId(field)} className={errorClass}>
+      {errors[field]}
+    </span>
+  );
+}
+
 export default function SearchFilters({
   draft,
   enabled,
-  problems,
+  errors,
   onChange,
   onClear,
 }: {
   draft: FilterDraft;
   enabled: string[];
-  problems: string[];
+  errors: FilterErrors;
   onChange: (next: FilterDraft) => void;
   onClear: () => void;
 }) {
   function set<K extends keyof FilterDraft>(key: K, value: FilterDraft[K]) {
     onChange({ ...draft, [key]: value });
+  }
+
+  /** Ties a field to its own error while it has one. */
+  function invalid(field: keyof FilterErrors) {
+    return errors[field] === undefined
+      ? {}
+      : { "aria-invalid": true, "aria-describedby": errorId(field) };
   }
 
   function toggleIn(key: "types" | "sources", value: string) {
@@ -276,39 +305,51 @@ export default function SearchFilters({
   return (
     <Card className="grid grid-cols-1 gap-x-6 gap-y-4 p-5 md:grid-cols-2">
       <div className="contents">
-        <label className="flex flex-col gap-1.5">
-          <span className={labelClass}>Year from</span>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={draft.yearFrom}
-            maxLength={4}
-            onChange={(event) => set("yearFrom", event.target.value)}
-            className={inputClass}
-          />
-        </label>
-        <label className="flex flex-col gap-1.5">
-          <span className={labelClass}>Year to</span>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={draft.yearTo}
-            maxLength={4}
-            onChange={(event) => set("yearTo", event.target.value)}
-            className={inputClass}
-          />
-        </label>
-        <label className="flex flex-col gap-1.5">
-          <span className={labelClass}>Minimum citations</span>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={draft.minCitations}
-            maxLength={7}
-            onChange={(event) => set("minCitations", event.target.value)}
-            className={inputClass}
-          />
-        </label>
+        <div className="flex flex-col gap-1.5">
+          <label className="flex flex-col gap-1.5">
+            <span className={labelClass}>Year from</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={draft.yearFrom}
+              maxLength={4}
+              onChange={(event) => set("yearFrom", event.target.value)}
+              className={inputClass}
+              {...invalid("yearFrom")}
+            />
+          </label>
+          <FieldError field="yearFrom" errors={errors} />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="flex flex-col gap-1.5">
+            <span className={labelClass}>Year to</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={draft.yearTo}
+              maxLength={4}
+              onChange={(event) => set("yearTo", event.target.value)}
+              className={inputClass}
+              {...invalid("yearTo")}
+            />
+          </label>
+          <FieldError field="yearTo" errors={errors} />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="flex flex-col gap-1.5">
+            <span className={labelClass}>Minimum citations</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={draft.minCitations}
+              maxLength={7}
+              onChange={(event) => set("minCitations", event.target.value)}
+              className={inputClass}
+              {...invalid("minCitations")}
+            />
+          </label>
+          <FieldError field="minCitations" errors={errors} />
+        </div>
       </div>
 
       <fieldset className="flex min-w-0 flex-col gap-1.5 md:col-span-2">
@@ -339,15 +380,17 @@ export default function SearchFilters({
                 checked={draft.sources.includes(value)}
                 onChange={() => toggleIn("sources", value)}
                 className={checkboxClass}
+                {...invalid("sources")}
               />
               <span>{filterSourceLabel(value)}</span>
             </label>
           ))}
         </div>
         <span className={hintClass}>
-          Only sources switched on in Preferences can be searched. All ticked
-          searches them all.
+          Only sources switched on in Preferences can be searched. Leave all
+          ticked to search every source.
         </span>
+        <FieldError field="sources" errors={errors} />
       </fieldset>
 
       <div className="flex flex-wrap gap-4 md:col-span-2">
@@ -404,25 +447,21 @@ export default function SearchFilters({
           </select>
         </label>
 
-        <label className="flex flex-col gap-1.5">
-          <span className={labelClass}>Venue contains</span>
-          <input
-            type="text"
-            value={draft.venue}
-            maxLength={VENUE_MAX}
-            onChange={(event) => set("venue", event.target.value)}
-            className={inputClass}
-          />
-        </label>
+        <div className="flex flex-col gap-1.5">
+          <label className="flex flex-col gap-1.5">
+            <span className={labelClass}>Venue contains</span>
+            <input
+              type="text"
+              value={draft.venue}
+              maxLength={VENUE_MAX}
+              onChange={(event) => set("venue", event.target.value)}
+              className={inputClass}
+              {...invalid("venue")}
+            />
+          </label>
+          <FieldError field="venue" errors={errors} />
+        </div>
       </div>
-
-      {problems.length > 0 && (
-        <ul className="text-sm text-danger-text md:col-span-2">
-          {problems.map((problem) => (
-            <li key={problem}>{problem}</li>
-          ))}
-        </ul>
-      )}
 
       <div className="md:col-span-2">
         <Button type="button" variant="secondary" onClick={onClear}>

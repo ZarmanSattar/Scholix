@@ -1,9 +1,11 @@
 import { Suspense } from "react";
-import { Show, SignInButton, SignUpButton, UserButton } from "@clerk/nextjs";
+import { SignInButton, SignUpButton, UserButton } from "@clerk/nextjs";
+import { auth } from "@clerk/nextjs/server";
 import AccountGate from "@/components/account-gate";
 import AfterHydration from "@/components/after-hydration";
 import ProjectSwitcher from "@/components/project-switcher";
 import ProjectsProvider from "@/components/projects-provider";
+import SessionSwitch from "@/components/session-switch";
 import SideNav from "@/components/side-nav";
 import { Button } from "@/components/ui/button";
 
@@ -17,12 +19,30 @@ import { Button } from "@/components/ui/button";
 export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <Suspense>
-      <Show when="signed-in" fallback={<SignedOut />}>
-        <SignedIn>{children}</SignedIn>
-      </Show>
+      <Session>{children}</Session>
     </Suspense>
   );
 }
+
+async function Session({ children }: { children: React.ReactNode }) {
+  const { userId } = await auth();
+  return (
+    <SessionSwitch
+      startSignedIn={userId !== null}
+      signedIn={<SignedIn>{children}</SignedIn>}
+      signedOut={<SignedOut />}
+    />
+  );
+}
+
+// The links between Clerk's two modals lead to its hosted pages, so they
+// are hidden. The card behind the modal offers both choices.
+const HIDE_SWITCH_LINK = {
+  elements: {
+    footerAction__signIn: { display: "none" },
+    footerAction__signUp: { display: "none" },
+  },
+};
 
 function LogoMark() {
   return (
@@ -55,7 +75,7 @@ function SignedIn({ children }: { children: React.ReactNode }) {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <ProjectsProvider>
-          <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-line bg-card px-4 md:px-6">
+          <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-line bg-card px-4 md:px-6">
             <ProjectSwitcher />
             <Suspense>
               <AfterHydration>
@@ -91,10 +111,10 @@ function SignedOut() {
         <div className="mt-6 flex min-h-[100px] flex-col gap-3">
           <Suspense>
             <AfterHydration>
-              <SignInButton>
+              <SignInButton mode="modal" appearance={HIDE_SWITCH_LINK}>
                 <Button variant="primary">Sign in</Button>
               </SignInButton>
-              <SignUpButton>
+              <SignUpButton mode="modal" appearance={HIDE_SWITCH_LINK}>
                 <Button variant="secondary">Create account</Button>
               </SignUpButton>
             </AfterHydration>

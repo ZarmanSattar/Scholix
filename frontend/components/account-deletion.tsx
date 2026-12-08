@@ -1,12 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth, useUser } from "@clerk/nextjs";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { inputClass, labelClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
+import { activeProjectKey } from "@/lib/active-project";
+import {
+  SERVICE_DOWN,
+  SIGN_IN_FAILED,
+  SOMETHING_WRONG,
+  UNREACHABLE,
+  useBearer,
+} from "@/lib/paper-api";
+import { forgetSearches } from "@/lib/search-prefs";
 
 export type StepState = "pending" | "done" | "failed";
 
@@ -45,35 +54,10 @@ const STEP_TONE: Record<StepState, StatusTone> = {
 
 const SIGN_OUT_DELAY_MS = 5000;
 
-function activeProjectKey(userId: string): string {
-  return `scholix:active-project:${userId}`;
-}
-
-function messageFor(statusCode: number, apiBase: string): string {
-  if (statusCode === 401) {
-    return "Your sign-in was not accepted. Please sign in again.";
-  }
-  if (statusCode === 503) {
-    return "The sign-in service is unavailable. Please try again in a moment.";
-  }
-  return `Something went wrong (HTTP ${statusCode}). The server is at ${apiBase}.`;
-}
-
-function unreachable(apiBase: string): string {
-  return `Could not reach the server at ${apiBase}. Is the backend running?`;
-}
-
-/** Ask Clerk for a token without ever exposing it. */
-function useBearer() {
-  const { getToken } = useAuth();
-  return useCallback(async (): Promise<string | null> => {
-    try {
-      return await getToken();
-    } catch {
-      // Never surface or log the token or the underlying error.
-      return null;
-    }
-  }, [getToken]);
+function messageFor(statusCode: number): string {
+  if (statusCode === 401) return SIGN_IN_FAILED;
+  if (statusCode === 503) return SERVICE_DOWN;
+  return SOMETHING_WRONG;
 }
 
 /** Send DELETE /api/v1/me. Returns a status, or a message to show. */
@@ -95,13 +79,13 @@ async function requestDeletion(
     });
   } catch (caught) {
     if (signal.aborted || (caught as Error)?.name === "AbortError") return null;
-    return { error: unreachable(apiBase) };
+    return { error: UNREACHABLE };
   }
 
   if (signal.aborted) return null;
 
   if (!response.ok) {
-    return { error: messageFor(response.status, apiBase) };
+    return { error: messageFor(response.status) };
   }
 
   try {
@@ -146,7 +130,7 @@ export function DeleteAccountForm({
 
     if (!token) {
       setWorking(false);
-      setError("Your sign-in was not accepted. Please sign in again.");
+      setError(SIGN_IN_FAILED);
       return;
     }
 
@@ -173,9 +157,9 @@ export function DeleteAccountForm({
       {email !== null && <p>Signed in as {email}</p>}
 
       <p>
-        This permanently removes your profile, your projects, any exports you
-        have made, and your sign-in account. It cannot be undone, and you will
-        not be able to sign in again.
+        This permanently removes your profile, projects, saved papers, uploaded
+        PDFs, summaries, filter presets and exports, and your sign-in account.
+        It cannot be undone, and you will not be able to sign in again.
       </p>
 
       <label className="flex max-w-xl flex-col gap-1.5">
@@ -235,7 +219,7 @@ export function DeletionProgress({
 
       if (!token) {
         setWorking(false);
-        setError("Your sign-in was not accepted. Please sign in again.");
+        setError(SIGN_IN_FAILED);
         return;
       }
 
@@ -249,7 +233,7 @@ export function DeletionProgress({
       } catch (caught) {
         if (signal.aborted || (caught as Error)?.name === "AbortError") return;
         setWorking(false);
-        setError(unreachable(apiBase));
+        setError(UNREACHABLE);
         return;
       }
 
@@ -257,7 +241,7 @@ export function DeletionProgress({
 
       if (!response.ok) {
         setWorking(false);
-        setError(messageFor(response.status, apiBase));
+        setError(messageFor(response.status));
         return;
       }
 
@@ -279,7 +263,7 @@ export function DeletionProgress({
 
   const complete = status?.state === "complete";
 
-  // Once everything is gone, drop the remembered project and sign out.
+  // Once everything is gone, drop what this browser remembers and sign out.
   useEffect(() => {
     if (!complete) return;
 
@@ -288,6 +272,7 @@ export function DeletionProgress({
     } catch {
       // Nothing to clean up if storage is unavailable.
     }
+    forgetSearches(userId);
 
     const timer = window.setTimeout(() => {
       void signOut();
@@ -310,7 +295,7 @@ export function DeletionProgress({
 
     if (!token) {
       setWorking(false);
-      setError("Your sign-in was not accepted. Please sign in again.");
+      setError(SIGN_IN_FAILED);
       return;
     }
 

@@ -23,13 +23,17 @@ import {
   type ActiveProjectDetail,
 } from "@/lib/active-project";
 import {
+  problemFrom,
   SERVICE_DOWN,
   SIGN_IN_FAILED,
+  SOMETHING_WRONG,
+  UNREACHABLE,
   UNREADABLE,
   useBearer,
   wasAborted,
   withTimeout,
 } from "@/lib/paper-api";
+import { clearLastSearch } from "@/lib/search-prefs";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
@@ -44,6 +48,7 @@ const EMPTY_NAME = "Project name cannot be empty.";
 
 /** Null means the attempt was dropped, for example on sign-out. */
 export type CreateOutcome = { project: Project } | { error: string } | null;
+export type DeleteOutcome = { deleted: true } | { error: string } | null;
 
 type Status = "loading" | "ready" | "error";
 
@@ -55,6 +60,8 @@ type ProjectsValue = {
   active: Project | null;
   setActive: (projectId: string) => void;
   createProject: (name: string) => Promise<CreateOutcome>;
+  renameProject: (projectId: string, name: string) => Promise<CreateOutcome>;
+  deleteProject: (projectId: string) => Promise<DeleteOutcome>;
   reload: () => void;
 };
 
@@ -80,19 +87,16 @@ export function useProjects(): ProjectsValue {
   return value;
 }
 
-function unreachable(): string {
-  return `Could not reach the server at ${API}. Is the backend running?`;
-}
-
-function messageFor(statusCode: number, action: "load" | "save"): string {
+function messageFor(statusCode: number): string {
   if (statusCode === 422) {
     return `That project name was not accepted. Use 1 to ${MAX_PROJECT_NAME} characters with no line breaks.`;
   }
   if (statusCode === 401) return SIGN_IN_FAILED;
   if (statusCode === 503) return SERVICE_DOWN;
-  return action === "load"
-    ? `Something went wrong loading your projects (HTTP ${statusCode}).`
-    : `Something went wrong creating the project (HTTP ${statusCode}).`;
+  if (statusCode === 404) {
+    return "That project could not be found. It may have been removed.";
+  }
+  return SOMETHING_WRONG;
 }
 
 type Bearer = () => Promise<string | null>;
@@ -114,10 +118,10 @@ async function fetchProjects(
     });
   } catch (caught) {
     if (wasAborted(caught, signal)) return null;
-    return { error: unreachable() };
+    return { error: UNREACHABLE };
   }
   if (signal.aborted) return null;
-  if (!response.ok) return { error: messageFor(response.status, "load") };
+  if (!response.ok) return { error: messageFor(response.status) };
 
   try {
     return { rows: (await response.json()) as Project[] };
@@ -126,7 +130,9 @@ async function fetchProjects(
   }
 }
 
-async function postProject(
+/** Create a project, or rename the one given. */
+async function sendProject(
+  projectId: string | null,
   name: string,
   bearer: Bearer,
   signal: AbortSignal,
@@ -137,30 +143,67 @@ async function postProject(
 
   let response: Response;
   try {
-    response = await fetch(`${API}/api/v1/projects`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
+    response = await fetch(
+      projectId === null
+        ? `${API}/api/v1/projects`
+        : `${API}/api/v1/projects/${projectId}`,
+      {
+        method: projectId === null ? "POST" : "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name }),
+        signal,
       },
-      body: JSON.stringify({ name }),
-      signal,
-    });
+    );
   } catch (caught) {
     if (wasAborted(caught, signal)) return null;
-    return { error: unreachable() };
+    return { error: UNREACHABLE };
   }
   if (signal.aborted) return null;
-  if (!response.ok) return { error: messageFor(response.status, "save") };
+  if (!response.ok) return { error: messageFor(response.status) };
 
   try {
     return { project: (await response.json()) as Project };
   } catch {
     if (signal.aborted) return null;
     return {
-      error: "The project may have been created, but the reply was unreadable.",
+      error: `The project may have been ${
+        projectId === null ? "created" : "renamed"
+      }, but the reply was unreadable.`,
     };
   }
+}
+
+async function removeProject(
+  projectId: string,
+  bearer: Bearer,
+  signal: AbortSignal,
+): Promise<DeleteOutcome> {
+  const token = await bearer();
+  if (signal.aborted) return null;
+  if (!token) return { error: SIGN_IN_FAILED };
+
+  let response: Response;
+  try {
+    response = await fetch(`${API}/api/v1/projects/${projectId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+  } catch (caught) {
+    if (wasAborted(caught, signal)) return null;
+    return { error: UNREACHABLE };
+  }
+  if (signal.aborted) return null;
+
+  // A project that is already gone is simply gone.
+  if (response.ok || response.status === 404) return { deleted: true };
+
+  // A 409 says in the server's own words what is still running.
+  const refused = await problemFrom(response);
+  return signal.aborted ? null : { error: refused.message };
 }
 
 export default function ProjectsProvider({
@@ -177,6 +220,8 @@ export default function ProjectsProvider({
   // The same value as `held`, readable at once by event handlers.
   const latest = useRef<Held | null>(null);
   const createAbort = useRef<AbortController | null>(null);
+  // Renames and deletes still under way.
+  const changes = useRef(new Set<AbortController>());
 
   const commit = useCallback((next: Held) => {
     latest.current = next;
@@ -230,10 +275,14 @@ export default function ProjectsProvider({
     return () => controller.abort();
   }, [isLoaded, isSignedIn, userId, bearer, reloads, commit]);
 
-  // A project being created belongs to the user who asked for it.
+  // A project being written belongs to the user who asked for it.
   useEffect(() => {
     const creates = createAbort;
-    return () => creates.current?.abort();
+    const running = changes.current;
+    return () => {
+      creates.current?.abort();
+      for (const controller of running) controller.abort();
+    };
   }, [userId]);
 
   // Follow choices made elsewhere: the Search page, and other tabs.
@@ -298,7 +347,12 @@ export default function ProjectsProvider({
 
       // No time limit: giving up on a project the server still creates
       // would invite a second try, and so a duplicate.
-      const outcome = await postProject(trimmed, bearer, controller.signal);
+      const outcome = await sendProject(
+        null,
+        trimmed,
+        bearer,
+        controller.signal,
+      );
       if (outcome === null || controller.signal.aborted) return null;
       if ("error" in outcome) return outcome;
 
@@ -316,6 +370,74 @@ export default function ProjectsProvider({
       return outcome;
     },
     [userId, bearer, commit],
+  );
+
+  /** Run a rename or a delete, with no time limit for the same reason. */
+  const change = useCallback(
+    async <T,>(run: (signal: AbortSignal) => Promise<T>): Promise<T | null> => {
+      const controller = new AbortController();
+      changes.current.add(controller);
+      try {
+        const outcome = await run(controller.signal);
+        return controller.signal.aborted ? null : outcome;
+      } finally {
+        changes.current.delete(controller);
+      }
+    },
+    [],
+  );
+
+  const renameProject = useCallback(
+    async (projectId: string, name: string): Promise<CreateOutcome> => {
+      const trimmed = name.trim();
+      if (trimmed === "") return { error: EMPTY_NAME };
+      if (!userId) return { error: SIGN_IN_FAILED };
+
+      const outcome = await change((signal) =>
+        sendProject(projectId, trimmed, bearer, signal),
+      );
+      if (outcome === null || "error" in outcome) return outcome;
+
+      const now = latest.current;
+      if (now !== null && now.userId === userId) {
+        commit({
+          ...now,
+          projects: now.projects.map((project) =>
+            project.id === projectId ? outcome.project : project,
+          ),
+        });
+      }
+      return outcome;
+    },
+    [userId, bearer, change, commit],
+  );
+
+  const deleteProject = useCallback(
+    async (projectId: string): Promise<DeleteOutcome> => {
+      if (!userId) return { error: SIGN_IN_FAILED };
+
+      const outcome = await change((signal) =>
+        removeProject(projectId, bearer, signal),
+      );
+      if (outcome === null || "error" in outcome) return outcome;
+
+      clearLastSearch(userId, projectId);
+      const now = latest.current;
+      if (now !== null && now.userId === userId) {
+        const projects = now.projects.filter(
+          (project) => project.id !== projectId,
+        );
+        // The list is newest first, so the first one left is the newest.
+        const activeId =
+          now.activeId === projectId ? (projects[0]?.id ?? null) : now.activeId;
+        commit({ ...now, projects, activeId });
+        if (activeId !== null && activeId !== now.activeId) {
+          writeActiveProjectId(userId, activeId);
+        }
+      }
+      return outcome;
+    },
+    [userId, bearer, change, commit],
   );
 
   const reload = useCallback(() => {
@@ -343,9 +465,11 @@ export default function ProjectsProvider({
       active: projects.find((project) => project.id === activeId) ?? null,
       setActive,
       createProject,
+      renameProject,
+      deleteProject,
       reload,
     };
-  }, [mine, setActive, createProject, reload]);
+  }, [mine, setActive, createProject, renameProject, deleteProject, reload]);
 
   return (
     <ProjectsContext.Provider value={value}>

@@ -1,12 +1,16 @@
 import type { Profile } from "@/components/preferences-form";
+import {
+  SERVICE_DOWN,
+  SIGN_IN_FAILED,
+  SOMETHING_WRONG,
+  UNREACHABLE,
+} from "@/lib/paper-api";
 
 export type MeResult =
   | { kind: "ready"; profile: Profile }
   // The account is being deleted, so nothing else applies.
   | { kind: "deleting" }
   | { kind: "error"; message: string };
-
-const SIGN_IN_FAILED = "Your sign-in was not accepted. Please sign in again.";
 
 /** Load the signed-in user's profile. Returns null if aborted. */
 export async function fetchMe(
@@ -34,10 +38,7 @@ export async function fetchMe(
     });
   } catch (error) {
     if (signal.aborted || (error as Error)?.name === "AbortError") return null;
-    return {
-      kind: "error",
-      message: `Could not reach the server at ${apiBase}. Is the backend running?`,
-    };
+    return { kind: "error", message: UNREACHABLE };
   }
 
   if (signal.aborted) return null;
@@ -49,10 +50,9 @@ export async function fetchMe(
     if (response.status === 401) {
       message = SIGN_IN_FAILED;
     } else if (response.status === 503) {
-      message =
-        "The sign-in service is unavailable. Please try again in a moment.";
+      message = SERVICE_DOWN;
     } else {
-      message = `Something went wrong loading your profile (HTTP ${response.status}).`;
+      message = SOMETHING_WRONG;
     }
     return { kind: "error", message };
   }

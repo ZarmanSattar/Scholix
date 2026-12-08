@@ -41,6 +41,7 @@ import {
   type SummaryAnswer,
   type SummarizerStatus,
 } from "@/lib/paper-api";
+import { joinWords } from "@/lib/text";
 
 const FULL_TEXT = "full_text";
 const ABSTRACT_ONLY = "abstract_only";
@@ -64,7 +65,7 @@ const FIELD_LABELS = new Map<string, string>(
   FIELDS.map((entry) => [entry.name, entry.label]),
 );
 
-const ABSTRACT_BADGE = "Abstract only - not the full text";
+const ABSTRACT_BADGE = "Abstract only, not the full text";
 
 const ABSTRACT_TLDR_ONLY =
   "Only a TLDR can be made from an abstract. Attach the PDF for an " +
@@ -74,7 +75,7 @@ const NOTHING_TO_SUMMARIZE =
   "There is nothing to summarize yet. Attach a PDF and let it finish " +
   "being read first.";
 
-const FROM_SAVED = "From a saved copy.";
+const FROM_SAVED = "From a saved copy";
 
 const NOT_CONFIRMED = "Could not be confirmed";
 const NOT_IN_PAPER = "Not in this paper";
@@ -91,6 +92,29 @@ function missingWords(name: string, mode: string | null): string {
   if (mode === ABSTRACT_ONLY) return NOT_CONFIRMED;
   if (name === "problem" || name === "methodology") return NOT_CONFIRMED;
   return NOT_IN_PAPER;
+}
+
+const OUTDATED_WORDS = new Map<string, string>([
+  ["paper", "the PDF changed"],
+  ["parser", "the PDF reader was updated"],
+  ["prompt", "the summary instructions were updated"],
+  ["model", "the model changed"],
+]);
+
+/** Why an out-of-date summary should be written again. */
+function outdatedLine(summary: Summary): string {
+  const reasons = textList(summary.outdated).flatMap(
+    (reason) => OUTDATED_WORDS.get(reason) ?? [],
+  );
+  return `${
+    reasons.length > 0
+      ? `Written before ${joinWords(reasons)}.`
+      : "This summary is out of date."
+  } Write it again for an up-to-date summary.`;
+}
+
+function levelLabel(level: string): string {
+  return LEVELS.find((entry) => entry.key === level)?.label ?? level;
 }
 
 /** Whether this summary was one the four fields were ever asked for. */
@@ -150,12 +174,14 @@ function SummarizerLine({
 
 function PassagePanel({
   anchor,
+  detail,
   passage,
   problem,
   takeFocus,
   onClose,
 }: {
   anchor: string;
+  detail: AnchorDetail | undefined;
   passage: Passage | null;
   problem: string | null;
   /** True once after each chip click, and false for any other mount. */
@@ -168,26 +194,26 @@ function PassagePanel({
     if (takeFocus()) panel.current?.focus();
   }, [anchor, takeFocus]);
 
-  const where =
-    passage === null
-      ? null
-      : `${passage.section ?? "Section unknown"} · ${
-          passage.page === null ? "Page unknown" : `Page ${passage.page}`
-        }`;
+  // "Section · Page n", as much of it as is known. Never the passage id.
+  const section = detail?.heading ?? passage?.section ?? detail?.section;
+  const page = passage?.page ?? detail?.page;
+  const title =
+    [section, page ? `Page ${page}` : null].filter(Boolean).join(" · ") ||
+    "Source passage";
 
   return (
     <div
       ref={panel}
       tabIndex={-1}
       role="group"
-      aria-label={`Source passage ${anchor}`}
+      aria-label={`Source passage: ${title}`}
       onKeyDown={(event) => {
         if (event.key === "Escape") onClose();
       }}
       className="flex flex-col gap-3 rounded-lg border border-line bg-page p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className={labelClass}>Source passage {anchor}</p>
+        <p className={`min-w-0 break-words ${labelClass}`}>{title}</p>
         <Button
           type="button"
           variant="secondary"
@@ -207,7 +233,6 @@ function PassagePanel({
 
       {passage !== null && (
         <>
-          {where !== null && <p className={hintClass}>{where}</p>}
           {passage.superseded && (
             <Notice
               tone="warning"
@@ -245,21 +270,21 @@ function detailsById(value: unknown): Map<string, AnchorDetail> {
   return kept;
 }
 
-/** "2 Method · p.3", as much of it as is known, or the anchor itself. */
-function chipLabel(anchor: string, detail: AnchorDetail | undefined): string {
+/** "2 Method · p.3", as much of it as is known. Never the passage id. */
+function chipLabel(detail: AnchorDetail | undefined): string {
   const parts: string[] = [];
   if (detail?.heading) parts.push(detail.heading);
   if (detail && detail.page !== null) parts.push(`p.${detail.page}`);
-  return parts.length > 0 ? parts.join(" · ") : anchor;
+  return parts.length > 0 ? parts.join(" · ") : "Source passage";
 }
 
-function chipName(anchor: string, detail: AnchorDetail | undefined): string {
+function chipName(detail: AnchorDetail | undefined): string {
   const parts: string[] = [];
   if (detail?.heading) parts.push(detail.heading);
   if (detail && detail.page !== null) parts.push(`page ${detail.page}`);
   return parts.length > 0
     ? `Open source passage: ${parts.join(", ")}`
-    : `Open source passage ${anchor}`;
+    : "Open source passage";
 }
 
 /** " (1)", " (2)" and so on for chips that would otherwise read the same. */
@@ -290,9 +315,7 @@ function SourceChips({
 }) {
   if (anchors.length === 0) return null;
 
-  const labels = anchors.map((anchor) =>
-    chipLabel(anchor, details.get(anchor)),
-  );
+  const labels = anchors.map((anchor) => chipLabel(details.get(anchor)));
   const marks = repeatMarks(labels);
 
   return (
@@ -304,7 +327,7 @@ function SourceChips({
             <button
               type="button"
               onClick={() => openAnchor(anchor)}
-              aria-label={`${chipName(anchor, details.get(anchor))}${marks[index]}`}
+              aria-label={`${chipName(details.get(anchor))}${marks[index]}`}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-accent bg-tint/40 px-3 py-1 text-left text-[13px] text-ink hover:bg-tint"
             >
               <svg
@@ -372,11 +395,17 @@ function SummaryBody({
 
   return (
     <div className="flex flex-col gap-6">
+      {summary.current === false && (
+        <Notice tone="warning" message={outdatedLine(summary)} />
+      )}
+
       <div className="flex flex-wrap items-center gap-2 empty:hidden">
         {summary.mode === ABSTRACT_ONLY && (
           <StatusBadge tone="warning">{ABSTRACT_BADGE}</StatusBadge>
         )}
-        {fromSaved && <StatusBadge tone="neutral">{FROM_SAVED}</StatusBadge>}
+        {fromSaved && summary.current !== false && (
+          <StatusBadge tone="neutral">{FROM_SAVED}</StatusBadge>
+        )}
       </div>
 
       <p className="text-base break-words whitespace-pre-wrap">
@@ -802,6 +831,11 @@ export default function PaperSummary({
   const panel = anchor !== null && (
     <PassagePanel
       anchor={anchor}
+      detail={detailsById(
+        Object.values(summaries).flatMap((entry) =>
+          Array.isArray(entry.anchor_details) ? entry.anchor_details : [],
+        ),
+      ).get(anchor)}
       passage={passage}
       problem={passageProblem}
       takeFocus={takeFocus}
@@ -839,12 +873,22 @@ export default function PaperSummary({
           {LEVELS.map((entry) => {
             const blocked =
               mode === null || (abstractOnly && entry.key !== "tldr");
-            const held = summaries[entry.key] !== undefined;
+            const held = summaries[entry.key];
+            const outdated = held?.current === false;
             return (
               <button
                 key={entry.key}
                 type="button"
-                onClick={() => void request(entry.key, false)}
+                onClick={() => {
+                  // Asking the server for an out-of-date level would start
+                  // writing it, which is what "Write again" is for.
+                  if (outdated) {
+                    setProblem(null);
+                    setShown(entry.key);
+                    return;
+                  }
+                  void request(entry.key, false);
+                }}
                 disabled={busy || blocked}
                 aria-label={`Show the ${entry.label} summary`}
                 aria-pressed={shown === entry.key}
@@ -855,7 +899,7 @@ export default function PaperSummary({
                 }`}
               >
                 {entry.label}
-                {held ? " · saved" : ""}
+                {held && (outdated ? " · out of date" : " · saved")}
               </button>
             );
           })}
@@ -867,7 +911,7 @@ export default function PaperSummary({
             variant="secondary"
             onClick={() => void request(current.level as Level, true)}
             disabled={busy}
-            aria-label="Write this summary again"
+            aria-label={`Write again: ${levelLabel(current.level)} summary`}
           >
             Write again
           </Button>
@@ -898,7 +942,7 @@ export default function PaperSummary({
         <div className="flex flex-col gap-3 rounded-lg border border-line bg-page p-4">
           <p className="text-sm" aria-live="polite">
             {jobWords("summarize", job.state)}
-            {jobLevel !== null && ` (${jobLevel})`}
+            {jobLevel !== null && ` (${levelLabel(jobLevel)})`}
           </p>
 
           {job.state === FAILED && job.error_message !== null && (
@@ -923,7 +967,9 @@ export default function PaperSummary({
                 variant="secondary"
                 onClick={() => void act("retry")}
                 disabled={requesting !== null}
-                aria-label="Write this summary again"
+                aria-label={`Retry writing the ${levelLabel(
+                  jobLevel ?? "",
+                )} summary`}
               >
                 Retry
               </Button>

@@ -69,6 +69,9 @@ export type Summary = {
   prompt_version: string;
   parser_version: string;
   stored: boolean;
+  // Left out by an older server, which reads as current.
+  current?: boolean;
+  outdated?: unknown;
 };
 
 export type SummaryAnswer = {
@@ -120,6 +123,8 @@ export const SERVICE_DOWN =
 
 export const UNREACHABLE =
   "Could not reach the server. Is the backend running?";
+
+export const SOMETHING_WRONG = "Something went wrong. Try again.";
 
 export const UNREADABLE = "The server sent a response we could not read.";
 
@@ -184,10 +189,7 @@ export async function problemFrom(response: Response): Promise<Problem> {
 
   const known = GENERIC.get(response.status);
   if (known !== undefined) return { message: known, reason: null };
-  return {
-    message: `Something went wrong (HTTP ${response.status}).`,
-    reason: null,
-  };
+  return { message: SOMETHING_WRONG, reason: null };
 }
 
 /** Whether a thrown error is only our own abort on the way out. */

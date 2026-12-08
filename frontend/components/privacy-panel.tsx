@@ -4,6 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
+import {
+  SERVICE_DOWN,
+  SIGN_IN_FAILED,
+  SOMETHING_WRONG,
+  UNREACHABLE,
+} from "@/lib/paper-api";
+import { formatDate } from "@/lib/text";
 
 type ExportHandle = {
   id: string;
@@ -15,20 +22,10 @@ const FILENAME = "scholix-export.zip";
 const EXPIRED =
   "That export has expired. Create a new export to download your data again.";
 
-function messageFor(statusCode: number, apiBase: string): string {
-  if (statusCode === 401) {
-    return "Your sign-in was not accepted. Please sign in again.";
-  }
-  if (statusCode === 503) {
-    return "The sign-in service is unavailable. Please try again in a moment.";
-  }
-  return `Something went wrong preparing your export (HTTP ${statusCode}). The server is at ${apiBase}.`;
-}
-
-function formatExpiry(value: string): string {
-  const when = new Date(value);
-  if (Number.isNaN(when.getTime())) return value;
-  return when.toLocaleString();
+function messageFor(statusCode: number): string {
+  if (statusCode === 401) return SIGN_IN_FAILED;
+  if (statusCode === 503) return SERVICE_DOWN;
+  return SOMETHING_WRONG;
 }
 
 export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
@@ -84,7 +81,7 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
     if (signal.aborted) return;
 
     if (!bearer) {
-      setError("Your sign-in was not accepted. Please sign in again.");
+      setError(SIGN_IN_FAILED);
       return;
     }
 
@@ -102,9 +99,7 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
       );
     } catch (caught) {
       if (signal.aborted || (caught as Error)?.name === "AbortError") return;
-      setError(
-        `Could not reach the server at ${apiBase}. Is the backend running?`,
-      );
+      setError(UNREACHABLE);
       return;
     }
 
@@ -117,7 +112,7 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
     }
 
     if (!response.ok) {
-      setError(messageFor(response.status, apiBase));
+      setError(messageFor(response.status));
       return;
     }
 
@@ -148,7 +143,7 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
 
     if (!bearer) {
       setWorking(false);
-      setError("Your sign-in was not accepted. Please sign in again.");
+      setError(SIGN_IN_FAILED);
       return;
     }
 
@@ -162,9 +157,7 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
     } catch (caught) {
       if (signal.aborted || (caught as Error)?.name === "AbortError") return;
       setWorking(false);
-      setError(
-        `Could not reach the server at ${apiBase}. Is the backend running?`,
-      );
+      setError(UNREACHABLE);
       return;
     }
 
@@ -172,7 +165,7 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
 
     if (!response.ok) {
       setWorking(false);
-      setError(messageFor(response.status, apiBase));
+      setError(messageFor(response.status));
       return;
     }
 
@@ -208,6 +201,11 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
 
   return (
     <div className="flex flex-col gap-4">
+      <p>
+        Download everything Scholix stores about you: your profile, projects,
+        saved papers, filter presets, summaries and uploaded PDFs.
+      </p>
+
       <div className="flex flex-wrap items-center gap-3">
         <Button
           type="button"
@@ -231,7 +229,9 @@ export default function PrivacyPanel({ apiBase }: { apiBase: string }) {
       </div>
 
       {handle !== null && (
-        <p className="text-muted">Your export can be downloaded until {formatExpiry(handle.expiresAt)}.</p>
+        <p className="text-muted">
+          Your export can be downloaded until {formatDate(handle.expiresAt, true)}.
+        </p>
       )}
 
       {error !== null && <Notice tone="danger" message={error} />}

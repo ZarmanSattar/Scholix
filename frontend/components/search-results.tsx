@@ -1,7 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { SOURCES } from "@/components/preferences-form";
+import { mathSpans, ScienceText } from "@/components/science-text";
 import {
   FIELD_LABELS,
   FILTER_LABELS,
@@ -12,6 +14,8 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
+import { moveFocus } from "@/lib/focus";
+import { venueName } from "@/lib/text";
 
 export type SourceStatus = {
   source: string;
@@ -93,6 +97,8 @@ export type SaveState = "idle" | "saving" | "saved" | "error";
 export type SaveControl = {
   stateFor: (paper: Paper) => SaveState;
   errorFor: (paper: Paper) => string | null;
+  /** The saved paper's own page, when it is known. */
+  hrefFor: (paper: Paper) => string | null;
   onSave: (paper: Paper) => void;
 };
 
@@ -167,44 +173,65 @@ export function authorLine(authors: string[]): string {
   return `${shown} and ${authors.length - MAX_AUTHORS} more`;
 }
 
-export function citationLine(paper: Paper): string {
-  if (paper.citation_count === null) return "Citations: unknown";
-  const named = paper.citation_source
+/*
+ * What the sources gave, in words, or null when they gave nothing. A kind,
+ * field or language is never claimed for them.
+ */
+
+export function citationWords(paper: Paper): string | null {
+  return paper.citation_count === null
+    ? null
+    : paper.citation_count.toLocaleString("en-US");
+}
+
+/** Who counted the citations, as " (OpenAlex)", or nothing. */
+export function citationSource(paper: Paper): string {
+  return paper.citation_source
     ? ` (${sourceLabel(paper.citation_source)})`
     : "";
-  return `Citations: ${paper.citation_count}${named}`;
 }
 
-export function accessLine(value: boolean | null): string {
-  if (value === true) return "Open access: yes";
-  if (value === false) return "Open access: no";
-  return "Open access: unknown";
+export function kindWords(kinds: string[]): string | null {
+  return kinds.map((k) => KIND_LABELS.get(k) ?? k).join(", ") || null;
 }
 
-/** Never claim a kind, field or language the sources did not give. */
-export function kindLine(kinds: string[]): string {
-  if (kinds.length === 0) return "Type: unknown";
-  return `Type: ${kinds.map((k) => KIND_LABELS.get(k) ?? k).join(", ")}`;
+export function fieldWords(tags: string[]): string | null {
+  return tags.map((t) => FIELD_LABELS.get(t) ?? t).join(", ") || null;
 }
 
-export function fieldLine(tags: string[]): string {
-  if (tags.length === 0) return "Field: unknown";
-  return `Field: ${tags.map((t) => FIELD_LABELS.get(t) ?? t).join(", ")}`;
+export function languageWords(value: string | null): string | null {
+  if (!value) return null;
+  return LANGUAGE_LABELS.get(value.trim().toLowerCase()) ?? value;
 }
 
-export function languageLine(value: string | null): string {
-  if (!value) return "Language: unknown";
-  const key = value.trim().toLowerCase();
-  return `Language: ${LANGUAGE_LABELS.get(key) ?? value}`;
+/** "2017 · Nature", leaving out what is missing, on one line. */
+export function YearVenue({
+  year,
+  venue,
+}: {
+  year: number | null;
+  venue: string | null;
+}) {
+  const name = venue ? venueName(venue) : null;
+  if (year === null && name === null) return null;
+  return (
+    <p className="truncate text-sm text-muted" title={name ?? undefined}>
+      {[year, name].filter((part) => part !== null).join(" · ")}
+    </p>
+  );
 }
 
-/** Cut near the limit without splitting a word. */
+/** Cut near the limit without splitting a word or a piece of math. */
 export function shorten(text: string): string {
   if (text.length <= ABSTRACT_LIMIT) return text;
-  const slice = text.slice(0, ABSTRACT_LIMIT);
-  const lastSpace = slice.lastIndexOf(" ");
-  const cut = lastSpace > ABSTRACT_LIMIT - 60 ? slice.slice(0, lastSpace) : slice;
-  return `${cut.trimEnd()}…`;
+  const lastSpace = text.slice(0, ABSTRACT_LIMIT).lastIndexOf(" ");
+  let end = lastSpace > ABSTRACT_LIMIT - 60 ? lastSpace : ABSTRACT_LIMIT;
+  const split = mathSpans(text).find(
+    (span) => span.start < end && end < span.end,
+  );
+  // Math right at the start is kept whole, or nothing would be left.
+  if (split !== undefined) end = split.start > 0 ? split.start : split.end;
+  return `${text.slice(0, end).trimEnd()}…`;
 }
 
 export type FoundInLink = {
@@ -255,9 +282,7 @@ export function statusDetail(entry: SourceStatus): string {
     parts.push(entry.status);
   }
 
-  const detail = parts.join(" — ");
-  if (entry.retry_after_seconds === null) return detail;
-  return `${detail} (wait about ${entry.retry_after_seconds} seconds)`;
+  return parts.join(" — ");
 }
 
 /** Which filters this source applied itself, in plain words. */
@@ -288,7 +313,9 @@ function Abstract({ text }: { text: string | null }) {
   const long = text.length > ABSTRACT_LIMIT;
   return (
     <div className="text-base">
-      <p className="break-words">{open || !long ? text : shorten(text)}</p>
+      <p className="break-words">
+        <ScienceText text={open || !long ? text : shorten(text)} />
+      </p>
       {long && (
         <button
           type="button"
@@ -310,10 +337,13 @@ const SOURCE_TONES: Record<SourceStatus["status"], StatusTone> = {
   error: "danger",
 };
 
+/** A rate-limited source is left out: it gets a line of its own. */
 export function SourceStatusList({ sources }: { sources: SourceStatus[] }) {
+  const shown = sources.filter((entry) => entry.status !== "rate_limited");
+  if (shown.length === 0) return null;
   return (
     <ul className="flex flex-wrap gap-2">
-      {sources.map((entry) => {
+      {shown.map((entry) => {
         const applied = filteredAtSourceLine(entry);
         return (
           <li key={entry.source}>
@@ -360,18 +390,49 @@ function SaveButton({
   const problem = save.errorFor(paper);
   const busy = state === "saving";
   const done = state === "saved";
+  const href = done ? save.hrefFor(paper) : null;
+
+  const wrapper = useRef<HTMLDivElement | null>(null);
+  const savedMark = useRef<HTMLSpanElement | null>(null);
+  const notice = useRef<HTMLDivElement | null>(null);
+  // Only a press of this button may move the keyboard to its answer.
+  const asked = useRef(false);
+
+  useEffect(() => {
+    if (!asked.current || (state !== "saved" && state !== "error")) return;
+    asked.current = false;
+    moveFocus(
+      state === "saved" ? savedMark.current : notice.current,
+      wrapper.current,
+    );
+  }, [state]);
 
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-3">
+    <div ref={wrapper} className="mt-2 flex flex-wrap items-center gap-3">
       {done ? (
-        <StatusBadge tone="success">Saved</StatusBadge>
+        <span ref={savedMark} tabIndex={-1} role="status">
+          {href !== null ? (
+            <Link
+              href={href}
+              aria-label={`Saved. Open ${paper.title}`}
+              className="rounded-full hover:underline"
+            >
+              <StatusBadge tone="success">Saved</StatusBadge>
+            </Link>
+          ) : (
+            <StatusBadge tone="success">Saved</StatusBadge>
+          )}
+        </span>
       ) : (
         <Button
           // Never a submit button: saving must not start a search.
           type="button"
           variant="primary"
           size="sm"
-          onClick={() => save.onSave(paper)}
+          onClick={() => {
+            asked.current = true;
+            save.onSave(paper);
+          }}
           disabled={busy}
         >
           {busy ? "Saving…" : "Save"}
@@ -379,7 +440,9 @@ function SaveButton({
       )}
       {/* After a failure the button reads "Save" again, so it can be tried
           once more. */}
-      {problem !== null && <Notice tone="danger" message={problem} />}
+      {problem !== null && (
+        <Notice ref={notice} tone="danger" message={problem} />
+      )}
     </div>
   );
 }
@@ -403,6 +466,17 @@ function ResultCard({
 }) {
   const link = safeUrl(paper.url);
   const pdf = safeUrl(paper.pdf_url);
+  const citations = citationWords(paper);
+  const chips = [
+    kindWords(paper.kinds),
+    fieldWords(paper.field_tags),
+    languageWords(paper.language),
+    paper.open_access === null
+      ? null
+      : paper.open_access
+        ? "Open access"
+        : "Not open access",
+  ].filter((chip) => chip !== null);
 
   return (
     <li>
@@ -419,24 +493,26 @@ function ResultCard({
 
         <p className="text-sm text-muted">{authorLine(paper.authors)}</p>
 
-        <p className="text-sm text-muted">
-          {paper.year === null ? "Year unknown" : paper.year}
-          {" · "}
-          {paper.venue ?? "Venue unknown"}
-        </p>
+        <YearVenue year={paper.year} venue={paper.venue} />
 
-        <ul className="flex flex-wrap gap-2">
-          <Chip>{kindLine(paper.kinds)}</Chip>
-          <Chip>{fieldLine(paper.field_tags)}</Chip>
-          <Chip>{languageLine(paper.language)}</Chip>
-          <Chip>{accessLine(paper.open_access)}</Chip>
-        </ul>
+        {chips.length > 0 && (
+          <ul className="flex flex-wrap gap-2">
+            {chips.map((chip) => (
+              <Chip key={chip}>{chip}</Chip>
+            ))}
+          </ul>
+        )}
 
-        <p className="text-sm">
-          {citationLine(paper)}
-          {" · "}
-          {pdf ? <Outside href={pdf}>PDF</Outside> : "PDF: unknown"}
-        </p>
+        {(citations !== null || pdf) && (
+          <p className="text-sm">
+            {citations !== null &&
+              `${citations} ${
+                paper.citation_count === 1 ? "citation" : "citations"
+              }${citationSource(paper)}`}
+            {citations !== null && pdf && " · "}
+            {pdf && <Outside href={pdf}>PDF</Outside>}
+          </p>
+        )}
 
         <Abstract text={paper.abstract} />
 

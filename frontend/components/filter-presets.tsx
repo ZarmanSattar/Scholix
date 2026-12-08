@@ -16,6 +16,15 @@ import {
   selectClass,
 } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { moveFocus } from "@/lib/focus";
+import {
+  SERVICE_DOWN,
+  SIGN_IN_FAILED,
+  SOMETHING_WRONG,
+  UNREACHABLE,
+  UNREADABLE,
+} from "@/lib/paper-api";
+import { joinWords } from "@/lib/text";
 
 const MAX_NAME = 60;
 
@@ -27,18 +36,6 @@ export type Preset = {
 };
 
 type Status = { kind: "error" | "note"; text: string } | null;
-
-function signInFailed(): string {
-  return "Your sign-in was not accepted. Please sign in again.";
-}
-
-function serviceDown(): string {
-  return "The sign-in service is unavailable. Please try again in a moment.";
-}
-
-function unreachable(apiBase: string): string {
-  return `Could not reach the server at ${apiBase}. Is the backend running?`;
-}
 
 /** Read the server's own message, so its wording is the one shown. */
 async function detailOf(response: Response, fallback: string): Promise<string> {
@@ -73,6 +70,18 @@ export default function FilterPresets({
 
   const abortRef = useRef<AbortController | null>(null);
 
+  const card = useRef<HTMLDivElement | null>(null);
+  const notice = useRef<HTMLDivElement | null>(null);
+  // Set by saving and deleting, whose answer takes the keyboard. A problem
+  // found while loading must not.
+  const focusStatus = useRef(false);
+
+  useEffect(() => {
+    if (status === null || !focusStatus.current) return;
+    focusStatus.current = false;
+    moveFocus(notice.current, card.current);
+  }, [status]);
+
   useEffect(() => {
     const aborts = abortRef;
     return () => aborts.current?.abort();
@@ -94,7 +103,7 @@ export default function FilterPresets({
     ): Promise<{ rows: Preset[] } | { error: string } | null> => {
       const bearer = await token();
       if (signal.aborted) return null;
-      if (!bearer) return { error: signInFailed() };
+      if (!bearer) return { error: SIGN_IN_FAILED };
 
       let response: Response;
       try {
@@ -107,17 +116,15 @@ export default function FilterPresets({
         if (signal.aborted || (caught as Error)?.name === "AbortError") {
           return null;
         }
-        return { error: unreachable(apiBase) };
+        return { error: UNREACHABLE };
       }
 
       if (signal.aborted) return null;
 
       if (!response.ok) {
-        if (response.status === 401) return { error: signInFailed() };
-        if (response.status === 503) return { error: serviceDown() };
-        return {
-          error: `Could not load your presets (HTTP ${response.status}).`,
-        };
+        if (response.status === 401) return { error: SIGN_IN_FAILED };
+        if (response.status === 503) return { error: SERVICE_DOWN };
+        return { error: SOMETHING_WRONG };
       }
 
       try {
@@ -126,7 +133,7 @@ export default function FilterPresets({
         return { rows };
       } catch {
         if (signal.aborted) return null;
-        return { error: "The server sent a response we could not read." };
+        return { error: UNREADABLE };
       }
     },
     [apiBase, token],
@@ -158,6 +165,7 @@ export default function FilterPresets({
   }
 
   async function save() {
+    focusStatus.current = true;
     const trimmed = name.trim().replace(/\s+/g, " ");
     if (trimmed === "") {
       setStatus({ kind: "error", text: "Give the preset a name." });
@@ -183,7 +191,7 @@ export default function FilterPresets({
     if (signal.aborted) return;
     if (!bearer) {
       setWorking(false);
-      setStatus({ kind: "error", text: signInFailed() });
+      setStatus({ kind: "error", text: SIGN_IN_FAILED });
       return;
     }
 
@@ -201,7 +209,7 @@ export default function FilterPresets({
     } catch (caught) {
       if (signal.aborted || (caught as Error)?.name === "AbortError") return;
       setWorking(false);
-      setStatus({ kind: "error", text: unreachable(apiBase) });
+      setStatus({ kind: "error", text: UNREACHABLE });
       return;
     }
 
@@ -211,10 +219,10 @@ export default function FilterPresets({
     if (!response.ok) {
       const fallback =
         response.status === 401
-          ? signInFailed()
+          ? SIGN_IN_FAILED
           : response.status === 503
-            ? serviceDown()
-            : `Could not save the preset (HTTP ${response.status}).`;
+            ? SERVICE_DOWN
+            : SOMETHING_WRONG;
       // A 409 carries the server's own wording, which is the clearest.
       setStatus({ kind: "error", text: await detailOf(response, fallback) });
       return;
@@ -229,7 +237,7 @@ export default function FilterPresets({
         ),
       );
       setName("");
-      setStatus({ kind: "note", text: `Saved "${created.name}".` });
+      setStatus({ kind: "note", text: `Saved “${created.name}”.` });
     } catch {
       if (signal.aborted) return;
       setStatus({
@@ -240,6 +248,7 @@ export default function FilterPresets({
   }
 
   async function remove(id: string) {
+    focusStatus.current = true;
     const signal = fresh();
     setWorking(true);
     setStatus(null);
@@ -249,7 +258,7 @@ export default function FilterPresets({
     if (signal.aborted) return;
     if (!bearer) {
       setWorking(false);
-      setStatus({ kind: "error", text: signInFailed() });
+      setStatus({ kind: "error", text: SIGN_IN_FAILED });
       return;
     }
 
@@ -263,7 +272,7 @@ export default function FilterPresets({
     } catch (caught) {
       if (signal.aborted || (caught as Error)?.name === "AbortError") return;
       setWorking(false);
-      setStatus({ kind: "error", text: unreachable(apiBase) });
+      setStatus({ kind: "error", text: UNREACHABLE });
       return;
     }
 
@@ -273,10 +282,10 @@ export default function FilterPresets({
     if (!response.ok && response.status !== 404) {
       const fallback =
         response.status === 401
-          ? signInFailed()
+          ? SIGN_IN_FAILED
           : response.status === 503
-            ? serviceDown()
-            : `Could not delete the preset (HTTP ${response.status}).`;
+            ? SERVICE_DOWN
+            : SOMETHING_WRONG;
       setStatus({ kind: "error", text: await detailOf(response, fallback) });
       return;
     }
@@ -319,130 +328,133 @@ export default function FilterPresets({
         skipped.length > 0
           ? {
               kind: "note",
-              text: `Applied "${preset.name}". Skipped ${skipped
-                .map(filterSourceLabel)
-                .join(", ")}, which is switched off in Preferences.`,
+              text: `Applied “${preset.name}”. Skipped ${joinWords(
+                skipped.map(filterSourceLabel),
+              )}, switched off in Preferences.`,
             }
-          : { kind: "note", text: `Applied "${preset.name}".` },
+          : { kind: "note", text: `Applied “${preset.name}”.` },
       );
       return;
     }
 
     onApply({ ...preset.filters });
-    setStatus({ kind: "note", text: `Applied "${preset.name}".` });
+    setStatus({ kind: "note", text: `Applied “${preset.name}”.` });
   }
 
   const rows = presets ?? [];
   const pending = rows.find((row) => row.id === confirming);
 
   return (
-    <Card className="flex flex-col gap-4 p-5">
-      <h3 className="font-semibold text-ink">Saved filter presets</h3>
+    <div ref={card}>
+      <Card className="flex flex-col gap-4 p-5">
+        <h3 className="font-semibold text-ink">Saved filter presets</h3>
 
-      {presets === null && <p className={hintClass}>Loading your presets…</p>}
+        {presets === null && <p className={hintClass}>Loading your presets…</p>}
 
-      {presets !== null && rows.length === 0 && (
-        <p className={hintClass}>No presets saved yet.</p>
-      )}
+        {presets !== null && rows.length === 0 && (
+          <p className={hintClass}>No presets saved yet.</p>
+        )}
 
-      {rows.length > 0 && (
+        {rows.length > 0 && (
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className={labelClass}>Preset</span>
+              <select
+                value={chosen}
+                onChange={(event) => {
+                  setChosen(event.target.value);
+                  setConfirming(null);
+                }}
+                className={selectClass}
+              >
+                <option value="">Choose a preset</option>
+                {rows.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Button
+              type="button"
+              variant="primary"
+              onClick={apply}
+              disabled={working || chosen === ""}
+            >
+              Apply
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setConfirming(chosen === "" ? null : chosen)}
+              disabled={working || chosen === ""}
+            >
+              Delete
+            </Button>
+          </div>
+        )}
+
+        {pending !== undefined && (
+          <Notice
+            tone="warning"
+            message={
+              <p>Delete the preset “{pending.name}”? This cannot be undone.</p>
+            }
+            action={
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  type="button"
+                  variant="danger"
+                  onClick={() => void remove(pending.id)}
+                  disabled={working}
+                >
+                  Yes, delete it
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setConfirming(null)}
+                >
+                  Keep it
+                </Button>
+              </div>
+            }
+          />
+        )}
+
         <div className="flex flex-wrap items-end gap-3">
           <label className="flex flex-col gap-1.5">
-            <span className={labelClass}>Preset</span>
-            <select
-              value={chosen}
-              onChange={(event) => {
-                setChosen(event.target.value);
-                setConfirming(null);
-              }}
-              className={selectClass}
-            >
-              <option value="">Choose a preset</option>
-              {rows.map((row) => (
-                <option key={row.id} value={row.id}>
-                  {row.name}
-                </option>
-              ))}
-            </select>
+            <span className={labelClass}>Preset name</span>
+            <input
+              type="text"
+              value={name}
+              maxLength={MAX_NAME}
+              onChange={(event) => setName(event.target.value)}
+              className={inputClass}
+            />
           </label>
           <Button
             type="button"
-            variant="primary"
-            onClick={apply}
-            disabled={working || chosen === ""}
+            variant="secondary"
+            onClick={() => void save()}
+            disabled={working}
           >
-            Apply
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => setConfirming(chosen === "" ? null : chosen)}
-            disabled={working || chosen === ""}
-          >
-            Delete
+            Save current filters
           </Button>
         </div>
-      )}
 
-      {pending !== undefined && (
-        <Notice
-          tone="warning"
-          message={
-            <p>Delete the preset &quot;{pending.name}&quot;? This cannot be undone.</p>
-          }
-          action={
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                type="button"
-                variant="danger"
-                onClick={() => void remove(pending.id)}
-                disabled={working}
-              >
-                Yes, delete it
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setConfirming(null)}
-              >
-                Keep it
-              </Button>
-            </div>
-          }
-        />
-      )}
+        <p className={hintClass}>
+          A preset remembers filter choices only, never your search text.
+        </p>
 
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1.5">
-          <span className={labelClass}>Preset name</span>
-          <input
-            type="text"
-            value={name}
-            maxLength={MAX_NAME}
-            onChange={(event) => setName(event.target.value)}
-            className={inputClass}
+        {status !== null && (
+          <Notice
+            ref={notice}
+            tone={status.kind === "error" ? "danger" : "info"}
+            message={status.text}
           />
-        </label>
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => void save()}
-          disabled={working}
-        >
-          Save current filters
-        </Button>
-      </div>
-
-      <p className={hintClass}>
-        A preset remembers filter choices only, never your search text.
-      </p>
-
-      {status !== null && (
-        <Notice
-          tone={status.kind === "error" ? "danger" : "info"}
-          message={status.text}
-        />
-      )}
-    </Card>
+        )}
+      </Card>
+    </div>
   );
 }

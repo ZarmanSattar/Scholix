@@ -1,15 +1,21 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { MAX_PROJECT_NAME, useProjects } from "@/components/projects-provider";
+import {
+  MAX_PROJECT_NAME,
+  useProjects,
+  type Project,
+} from "@/components/projects-provider";
 import { Button } from "@/components/ui/button";
 import { inputClass, labelClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { moveFocus } from "@/lib/focus";
 
 const FOLDER =
   "M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
 const CHEVRON = "m6 9 6 6 6-6";
 const CHECK = "m5 12 5 5 9-10";
+const DOTS = "M5 12h.01M12 12h.01M19 12h.01";
 
 function Icon({ path, className = "" }: { path: string; className?: string }) {
   return (
@@ -82,6 +88,196 @@ export function ProjectCreateForm({ onCreated }: { onCreated?: () => void }) {
   );
 }
 
+type RowMode = "closed" | "menu" | "rename" | "delete";
+
+/** One project in the list, with its Rename and Delete actions. */
+function ProjectRow({
+  project,
+  isActive,
+  onChoose,
+  onDeleted,
+}: {
+  project: Project;
+  isActive: boolean;
+  onChoose: () => void;
+  onDeleted: () => void;
+}) {
+  const { renameProject, deleteProject } = useProjects();
+  const [mode, setMode] = useState<RowMode>("closed");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const row = useRef<HTMLLIElement | null>(null);
+  const more = useRef<HTMLButtonElement | null>(null);
+  const nameBox = useRef<HTMLInputElement | null>(null);
+  const keep = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (mode === "rename") {
+      nameBox.current?.focus();
+      nameBox.current?.select();
+    }
+    if (mode === "delete") keep.current?.focus();
+  }, [mode]);
+
+  function show(next: RowMode) {
+    setMode(next);
+    setError(null);
+  }
+
+  function dismiss() {
+    show("closed");
+    moveFocus(more.current, row.current);
+  }
+
+  async function rename() {
+    setBusy(true);
+    setError(null);
+    const outcome = await renameProject(project.id, name);
+    setBusy(false);
+    if (outcome === null) return;
+    if ("error" in outcome) {
+      setError(outcome.error);
+      return;
+    }
+    dismiss();
+  }
+
+  async function remove() {
+    setBusy(true);
+    setError(null);
+    const outcome = await deleteProject(project.id);
+    setBusy(false);
+    if (outcome === null) return;
+    if ("error" in outcome) {
+      setError(outcome.error);
+      return;
+    }
+    onDeleted();
+  }
+
+  return (
+    <li
+      ref={row}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || mode === "closed") return;
+        // Marks it as dealt with, so the panel itself stays open.
+        event.preventDefault();
+        if (!busy) dismiss();
+      }}
+    >
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          aria-current={isActive ? "true" : undefined}
+          onClick={onChoose}
+          className={`flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-ink hover:bg-page ${
+            isActive ? "font-semibold" : ""
+          }`}
+        >
+          <span className="min-w-0 break-words">{project.name}</span>
+          {isActive && <Icon path={CHECK} className="text-primary" />}
+        </button>
+        <button
+          ref={more}
+          type="button"
+          aria-label={`More actions for ${project.name}`}
+          aria-expanded={mode !== "closed"}
+          // Never disabled, so the keyboard can always come back to it.
+          onClick={() => {
+            if (!busy) show(mode === "closed" ? "menu" : "closed");
+          }}
+          className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted opacity-100 hover:bg-page"
+        >
+          {/* Thicker than the other icons, or the dots are too small to see. */}
+          <Icon path={DOTS} className="stroke-4" />
+        </button>
+      </div>
+
+      {mode === "menu" && (
+        <div className="flex gap-2 px-3 py-2">
+          <Button
+            size="sm"
+            onClick={() => {
+              setName(project.name);
+              show("rename");
+            }}
+          >
+            Rename
+          </Button>
+          <Button size="sm" onClick={() => show("delete")}>
+            Delete
+          </Button>
+        </div>
+      )}
+
+      {mode === "rename" && (
+        <form
+          className="flex flex-col gap-2 px-3 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!busy) void rename();
+          }}
+        >
+          <input
+            ref={nameBox}
+            type="text"
+            aria-label={`New name for ${project.name}`}
+            value={name}
+            maxLength={MAX_PROJECT_NAME}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
+            className={inputClass}
+          />
+          <div className="flex gap-2">
+            <Button type="submit" variant="primary" size="sm" disabled={busy}>
+              {busy ? "Saving…" : "Save"}
+            </Button>
+            <Button size="sm" onClick={dismiss} disabled={busy}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {mode === "delete" && (
+        <Notice
+          tone="warning"
+          className="my-2"
+          message={
+            <p className="break-words">
+              Delete “{project.name}” and everything in it? Its saved papers,
+              PDFs and summaries are removed. This cannot be undone.
+            </p>
+          }
+          action={
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => void remove()}
+                disabled={busy}
+              >
+                {busy ? "Deleting…" : "Yes, delete project"}
+              </Button>
+              <Button ref={keep} size="sm" onClick={dismiss} disabled={busy}>
+                Keep it
+              </Button>
+            </div>
+          }
+        />
+      )}
+
+      {error !== null && (
+        <Notice tone="danger" message={error} className="my-2" />
+      )}
+    </li>
+  );
+}
+
 export default function ProjectSwitcher() {
   const { status, error, projects, activeId, active, setActive, reload } =
     useProjects();
@@ -96,20 +292,19 @@ export default function ProjectSwitcher() {
     trigger.current?.focus();
   }
 
-  // A project can finish being created after the panel was closed, when
-  // the reader may already be typing somewhere else.
-  function closeAfterCreate() {
+  // A project can finish being created or deleted after the panel was
+  // closed, when the reader may already be typing somewhere else.
+  function closeAfterWrite() {
     setOpen(false);
-    if (wrapper.current?.contains(document.activeElement)) {
-      trigger.current?.focus();
-    }
+    moveFocus(trigger.current, wrapper.current);
   }
 
   useEffect(() => {
     if (!open) return;
 
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
+      // A row that closed its own form has already dealt with the key.
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       setOpen(false);
       trigger.current?.focus();
     }
@@ -141,7 +336,18 @@ export default function ProjectSwitcher() {
   const empty = status === "ready" && projects.length === 0;
 
   return (
-    <div ref={wrapper} className="relative min-w-0">
+    <div
+      ref={wrapper}
+      className="relative min-w-0"
+      onBlur={(event) => {
+        // Tabbing out closes the panel and leaves the keyboard where it
+        // went. With no target, focus has not gone anywhere on the page.
+        const next = event.relatedTarget;
+        if (next !== null && !event.currentTarget.contains(next)) {
+          setOpen(false);
+        }
+      }}
+    >
       <button
         ref={trigger}
         type="button"
@@ -175,7 +381,7 @@ export default function ProjectSwitcher() {
       <div
         id={panelId}
         hidden={!open}
-        className="absolute top-full left-0 z-40 mt-2 w-80 max-w-[90vw] rounded-xl border border-line bg-card p-3 shadow-lg"
+        className="absolute top-full left-0 z-40 mt-2 max-h-[calc(100dvh-5rem)] w-80 max-w-[90vw] overflow-y-auto rounded-xl border border-line bg-card p-3 shadow-lg"
       >
         {open && status === "loading" && (
           <p role="status" className="text-muted">
@@ -200,37 +406,24 @@ export default function ProjectSwitcher() {
             {!empty && (
               <div className="mb-3 border-b border-line pb-3">
                 <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto p-1">
-                  {projects.map((project) => {
-                    const isActive = project.id === activeId;
-                    return (
-                      <li key={project.id}>
-                        <button
-                          type="button"
-                          aria-current={isActive ? "true" : undefined}
-                          onClick={() => {
-                            setActive(project.id);
-                            close();
-                          }}
-                          className={`flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-ink hover:bg-page ${
-                            isActive ? "font-semibold" : ""
-                          }`}
-                        >
-                          <span className="min-w-0 break-words">
-                            {project.name}
-                          </span>
-                          {isActive && (
-                            <Icon path={CHECK} className="text-primary" />
-                          )}
-                        </button>
-                      </li>
-                    );
-                  })}
+                  {projects.map((project) => (
+                    <ProjectRow
+                      key={project.id}
+                      project={project}
+                      isActive={project.id === activeId}
+                      onChoose={() => {
+                        setActive(project.id);
+                        close();
+                      }}
+                      onDeleted={closeAfterWrite}
+                    />
+                  ))}
                 </ul>
               </div>
             )}
             <div className="p-1">
               <p className="mb-2 font-semibold text-ink">New project</p>
-              <ProjectCreateForm onCreated={closeAfterCreate} />
+              <ProjectCreateForm onCreated={closeAfterWrite} />
             </div>
           </>
         )}

@@ -269,8 +269,6 @@ export default function PaperUpload({
 
   return (
     <div className="flex flex-col gap-4">
-      <h5 className="font-semibold text-ink">PDF</h5>
-
       <p className="text-sm">
         {hasPdf
           ? shownPages === null

@@ -12,11 +12,21 @@ type NoticeProps = {
   message: React.ReactNode;
   action?: React.ReactNode;
   className?: string;
+  /** Given when the message takes the keyboard as it appears. */
+  ref?: React.Ref<HTMLDivElement>;
 };
 
-export function Notice({ tone, message, action, className = "" }: NoticeProps) {
+export function Notice({
+  tone,
+  message,
+  action,
+  className = "",
+  ref,
+}: NoticeProps) {
   return (
     <div
+      ref={ref}
+      tabIndex={ref ? -1 : undefined}
       role={tone === "danger" ? "alert" : "status"}
       className={`flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-3 ${TONES[tone]} ${className}`}
     >
