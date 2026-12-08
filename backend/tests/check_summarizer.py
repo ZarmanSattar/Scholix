@@ -1967,6 +1967,155 @@ def run():
                   summaries_api.list_summaries, clerk_user_id=A,
                   project_id=mine.id, paper_id=theirs_paper)) == 404)
 
+        # ----------------------------------------------- the anchor details
+        fresh()
+        from sqlalchemy import event
+
+        from app.db.models import Passage
+
+        nested = make_paper(A, mine.id, "A Nested Paper", sections=[
+            section("Abstract", ["A nested paper opens with this line."]),
+            section("1 Introduction", ["The nested question is put here."]),
+            section("2 Method > 2.1 Results of Tuning",
+                    ["The nested method was tuned like this."], page=2),
+            section("3 Results > 3.1 Accuracy",
+                    ["The nested accuracy went up."], page=3),
+            section("4 Limitations", ["The nested corpus was small."],
+                    page=4),
+            section(None, ["A nested line under no heading at all."],
+                    page=None),
+        ])
+        nested_rows = rows_of(nested)
+        places = {row.passage_id: row for row in nested_rows}
+        foreign = rows_of(theirs_paper)[0].passage_id
+        unknown = "p9999-deadbeef"
+        # Backwards, with the two that cannot resolve in the middle.
+        cited = [row.passage_id for row in reversed(nested_rows)]
+        cited[2:2] = [unknown, foreign]
+        blank = {"section": None, "heading": None, "page": None,
+                 "field": None}
+
+        def keep(level, mode=validator.FULL_TEXT):
+            """Store one summary of the nested paper citing all of those."""
+            with session.SessionLocal() as db:
+                marks = summarizer.identity(
+                    db, db.get(SavedPaper, nested), mode)
+                cache.remember(
+                    db, a_id, mine.id, nested, marks.paper_hash,
+                    {
+                        "paper_id": str(nested),
+                        "mode": mode,
+                        "level": level,
+                        "summary_text": "A nested summary.",
+                        "problem": None,
+                        "methodology": None,
+                        "results": None,
+                        "limitations": None,
+                        "incomplete_fields": [],
+                        "source_anchors": cited,
+                        "provider": "local",
+                        "model": OLLAMA_MODEL,
+                        "prompt_version": prompts.PROMPT_VERSION,
+                        "parser_version": marks.parser_version,
+                    },
+                    provider.provider_model())
+
+        FakeRedis.store.clear()
+        for level in prompts.LEVELS:
+            keep(level)
+
+        passage_reads = []
+
+        def count_passage_reads(conn, cursor, statement, *rest):
+            if "FROM passages" in statement:
+                passage_reads.append(statement)
+
+        event.listen(session.engine, "before_cursor_execute",
+                     count_passage_reads)
+        try:
+            nested_list = with_db(
+                summaries_api.list_summaries, clerk_user_id=A,
+                project_id=mine.id, paper_id=nested)
+        finally:
+            event.remove(session.engine, "before_cursor_execute",
+                         count_passage_reads)
+        by_level = {entry.level: entry for entry in nested_list}
+        details = by_level["structured"].anchor_details
+
+        check("anchor details come back in the order of the anchors",
+              len(by_level) == 3
+              and all([detail.id for detail in entry.anchor_details]
+                      == entry.source_anchors == cited
+                      for entry in nested_list))
+        check("each anchor detail has its passage's section and page",
+              all(detail.section == places[detail.id].section
+                  and detail.page == places[detail.id].page
+                  for detail in details if detail.id in places))
+        check("the heading is the last one of the section path",
+              [detail.heading for detail in details
+               if detail.id in places]
+              == [None, "4 Limitations", "3.1 Accuracy",
+                  "2.1 Results of Tuning", "1 Introduction", "Abstract"])
+        check("a structured summary's fields are the sections' own roles",
+              all(detail.field == chunker.role_of(places[detail.id].section)
+                  for detail in details if detail.id in places)
+              and {detail.field for detail in details}
+              == {None, *validator.FIELDS})
+        check("a TLDR and an overview name no field for any anchor",
+              all(detail.field is None
+                  for level in ("tldr", "overview")
+                  for detail in by_level[level].anchor_details))
+        check("an unknown anchor resolves to nothing",
+              [detail.model_dump() for detail in details
+               if detail.id == unknown] == [{"id": unknown, **blank}])
+        check("another paper's anchor resolves to nothing",
+              foreign not in places
+              and [detail.model_dump() for detail in details
+                   if detail.id == foreign] == [{"id": foreign, **blank}])
+        check("the whole list reads the passages once",
+              len(passage_reads) == 1)
+
+        answer, code = ask(mine.id, nested, "structured")
+        check("a ready answer carries the same anchor details",
+              code == 200 and answer.summary.anchor_details == details)
+        FakeRedis.store.clear()
+        answer, code = ask(mine.id, nested, "structured")
+        check("and so does one read back from the database",
+              code == 200 and answer.summary.anchor_details == details)
+
+        check("the stored summary does not contain anchor details",
+              "anchor_details" not in Summary.__table__.columns
+              and all("anchor_details" not in cache.payload_of(row)
+                      and row.source_anchors == cited
+                      for row in summaries_of(nested)))
+        check("the cached summary does not contain anchor details",
+              len(FakeRedis.store) == 1
+              and all("anchor_details" not in value
+                      for value in FakeRedis.store.values())
+              and "anchor_details" not in cache.PAYLOAD_KEYS)
+
+        with session.SessionLocal() as db:
+            for row in db.execute(select(Passage).where(
+                    Passage.paper_id == nested)).scalars():
+                row.superseded = True
+            db.commit()
+        nested_list = with_db(
+            summaries_api.list_summaries, clerk_user_id=A,
+            project_id=mine.id, paper_id=nested)
+        check("superseded passages still give their details",
+              {entry.level: entry for entry in nested_list}
+              ["structured"].anchor_details == details)
+
+        clear_summaries(nested)
+        keep("structured", mode=validator.ABSTRACT_ONLY)
+        nested_list = with_db(
+            summaries_api.list_summaries, clerk_user_id=A,
+            project_id=mine.id, paper_id=nested)
+        check("an abstract-only summary names no field either",
+              len(nested_list) == 1
+              and all(detail.field is None
+                      for detail in nested_list[0].anchor_details))
+
         # ------------------------------------------------------- the status
         fresh()
         state = with_db(summarizer_api.read_status, clerk_user_id=A)

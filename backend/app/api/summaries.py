@@ -11,14 +11,23 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.me import get_me
 from app.api.saved_papers import _own_paper, _own_project
 from app.core.auth import get_current_clerk_user_id
+from app.db.models import Passage
 from app.db.session import get_db
 from app.papers import jobs as queue
-from app.summarize import cache, prompts, provider, summarizer
+from app.summarize import (
+    cache,
+    chunker,
+    prompts,
+    provider,
+    summarizer,
+    validator,
+)
 
 router = APIRouter(prefix="/api/v1/projects", tags=["summaries"])
 
@@ -28,8 +37,21 @@ JOB_ACTIVE = (
 )
 
 
+class AnchorDetail(BaseModel):
+    """Where one source anchor sits in the paper, for labelling it."""
+
+    id: str
+    # The full section path, and the last heading of it.
+    section: str | None = None
+    heading: str | None = None
+    page: int | None = None
+    # Which of the four fields the section supports. Structured full text
+    # summaries only.
+    field: str | None = None
+
+
 class SummaryOut(BaseModel):
-    """One summary, in the shape it is stored and cached in."""
+    """One summary as it is stored and cached, plus its anchor details."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -43,6 +65,9 @@ class SummaryOut(BaseModel):
     limitations: str | None = None
     incomplete_fields: list = []
     source_anchors: list = []
+    # One entry per anchor, in the same order. Worked out for each reply
+    # and never stored or cached.
+    anchor_details: list[AnchorDetail] = []
     provider: str
     model: str
     prompt_version: str
@@ -71,10 +96,63 @@ class SummaryAnswer(BaseModel):
     job_state: str | None = None
 
 
-def _as_out(payload: dict, stored: bool) -> SummaryOut:
-    entry = SummaryOut.model_validate(payload)
-    entry.stored = stored
-    return entry
+def _detail(anchor: object, row, with_field: bool) -> AnchorDetail:
+    """One anchor's place in the paper, or only its id if it has none."""
+    if row is None:
+        return AnchorDetail(id=str(anchor))
+    headings = chunker.segments(row.section)
+    role = chunker.role_of(row.section) if with_field else None
+    return AnchorDetail(
+        id=row.passage_id,
+        section=row.section,
+        heading=headings[-1] if headings else None,
+        page=row.page,
+        field=role if role in validator.FIELDS else None,
+    )
+
+
+def _as_out(
+    db: Session, paper_id: uuid.UUID, payloads: list[dict], stored: bool
+) -> list[SummaryOut]:
+    """Summaries of one paper as the API sends them.
+
+    They are taken together so that one query finds every passage. It only
+    looks inside this paper, so an anchor can never resolve to another
+    paper's text, and superseded passages count: they are kept so that
+    older anchors still resolve.
+    """
+    entries = [SummaryOut.model_validate(payload) for payload in payloads]
+
+    wanted = {
+        anchor
+        for entry in entries
+        for anchor in entry.source_anchors
+        if isinstance(anchor, str)
+    }
+    found = {}
+    if wanted:
+        rows = db.execute(
+            select(Passage.passage_id, Passage.section, Passage.page).where(
+                Passage.paper_id == paper_id,
+                Passage.passage_id.in_(wanted),
+            )
+        ).all()
+        found = {row.passage_id: row for row in rows}
+
+    for entry in entries:
+        with_field = (
+            entry.level == "structured" and entry.mode == validator.FULL_TEXT
+        )
+        entry.stored = stored
+        entry.anchor_details = [
+            _detail(
+                anchor,
+                found.get(anchor) if isinstance(anchor, str) else None,
+                with_field,
+            )
+            for anchor in entry.source_anchors
+        ]
+    return entries
 
 
 @router.get(
@@ -93,12 +171,12 @@ def list_summaries(
     paper = _own_paper(db, project.id, paper_id)
 
     newest = cache.latest(db, paper.id)
-    out: list[SummaryOut] = []
-    for level in prompts.LEVELS:
-        row = newest.get(level)
-        if row is not None:
-            out.append(_as_out(cache.payload_of(row), stored=True))
-    return out
+    payloads = [
+        cache.payload_of(newest[level])
+        for level in prompts.LEVELS
+        if level in newest
+    ]
+    return _as_out(db, paper.id, payloads, stored=True)
 
 
 @router.post(
@@ -151,7 +229,7 @@ def request_summary(
                 level=payload.level,
                 mode=mode,
                 cached=True,
-                summary=_as_out(found, stored=True),
+                summary=_as_out(db, paper.id, [found], stored=True)[0],
             )
 
     busy = queue.active_job(db, paper.id)
