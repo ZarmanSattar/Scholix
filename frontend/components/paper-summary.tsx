@@ -17,6 +17,10 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { hintClass, labelClass } from "@/components/ui/field";
+import { Notice } from "@/components/ui/notice";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
   COMPLETED,
   FAILED,
@@ -107,26 +111,37 @@ function SummarizerLine({
 }) {
   if (problem !== null) {
     return (
-      <p className="text-sm">
-        We could not check what the summarizer can do just now. {problem}
-      </p>
+      <Notice
+        tone="warning"
+        message={
+          <p className="text-sm">
+            We could not check what the summarizer can do just now. {problem}
+          </p>
+        }
+      />
     );
   }
   if (status === null) {
-    return <p className="text-sm">Checking the summarizer…</p>;
+    return <p className={hintClass}>Checking the summarizer…</p>;
   }
 
   return (
-    <div className="flex flex-col gap-1">
-      <p className="text-sm">Summaries: {providerWords(status.provider)}</p>
+    <div className="flex flex-col gap-2">
+      <p className="text-sm">
+        Summaries:{" "}
+        <StatusBadge tone="info">{providerWords(status.provider)}</StatusBadge>
+      </p>
       {!status.parser_reachable && (
-        <p className="text-sm">Reading PDFs is unavailable right now.</p>
+        <Notice
+          tone="warning"
+          message="Reading PDFs is unavailable right now."
+        />
       )}
       {!status.cache_reachable && (
-        <p className="text-sm">
-          Saving summaries is unavailable right now, so a summary may have to
-          be written again.
-        </p>
+        <Notice
+          tone="warning"
+          message="Saving summaries is unavailable right now, so a summary may have to be written again."
+        />
       )}
     </div>
   );
@@ -165,35 +180,37 @@ function PassagePanel({
       onKeyDown={(event) => {
         if (event.key === "Escape") onClose();
       }}
-      className="mt-2 flex flex-col gap-2 border border-black p-3"
+      className="flex flex-col gap-3 rounded-lg border border-line bg-page p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm font-medium">Source passage {anchor}</p>
-        <button
+        <p className={labelClass}>Source passage {anchor}</p>
+        <Button
           type="button"
+          variant="secondary"
+          size="sm"
           onClick={onClose}
           aria-label="Close the source passage"
-          className="border border-black bg-white px-3 py-1 text-sm"
         >
           Close
-        </button>
+        </Button>
       </div>
 
-      {problem !== null && <p className="text-sm">{problem}</p>}
+      {problem !== null && <Notice tone="danger" message={problem} />}
 
       {problem === null && passage === null && (
-        <p className="text-sm">Loading the passage…</p>
+        <p className={hintClass}>Loading the passage…</p>
       )}
 
       {passage !== null && (
         <>
-          {where !== null && <p className="text-sm">{where}</p>}
+          {where !== null && <p className={hintClass}>{where}</p>}
           {passage.superseded && (
-            <p className="text-sm">
-              This passage comes from an earlier reading of the PDF.
-            </p>
+            <Notice
+              tone="warning"
+              message="This passage comes from an earlier reading of the PDF."
+            />
           )}
-          <p className="text-sm whitespace-pre-wrap">{passage.text}</p>
+          <p className="break-words whitespace-pre-wrap">{passage.text}</p>
         </>
       )}
     </div>
@@ -219,31 +236,31 @@ function SummaryBody({
   const structured = summary.level === "structured";
 
   return (
-    <div className="mt-2 flex flex-col gap-2 border border-black p-3">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center gap-2 empty:hidden">
         {summary.mode === ABSTRACT_ONLY && (
-          <span className="border border-black px-2 py-0.5 text-sm">
-            {ABSTRACT_BADGE}
-          </span>
+          <StatusBadge tone="warning">{ABSTRACT_BADGE}</StatusBadge>
         )}
         {summary.provider === "groq" && (
-          <span className="border border-black px-2 py-0.5 text-sm">
-            Groq (backup)
-          </span>
+          <StatusBadge tone="info">Groq (backup)</StatusBadge>
         )}
-        {fromSaved && <span className="text-sm">{FROM_SAVED}</span>}
+        {fromSaved && <StatusBadge tone="neutral">{FROM_SAVED}</StatusBadge>}
       </div>
 
-      <p className="text-sm whitespace-pre-wrap">{summary.summary_text}</p>
+      <p className="text-base break-words whitespace-pre-wrap">
+        {summary.summary_text}
+      </p>
 
       {structured &&
         FIELDS.map((entry) => {
           const value = summary[entry.key];
           if (typeof value !== "string" || value.trim() === "") return null;
           return (
-            <div key={entry.name} className="text-sm">
-              <p className="font-medium">{entry.label}</p>
-              <p className="whitespace-pre-wrap">{value}</p>
+            <div key={entry.name} className="flex flex-col gap-1">
+              <p className="text-[13px] font-semibold text-primary">
+                {entry.label}
+              </p>
+              <p className="text-base break-words whitespace-pre-wrap">{value}</p>
             </div>
           );
         })}
@@ -251,19 +268,26 @@ function SummaryBody({
       {missing.length > 0 && (
         <ul className="flex flex-wrap gap-2">
           {missing.map((name) => (
-            <li
-              key={name}
-              className="border border-black px-2 py-0.5 text-sm"
-            >
-              {FIELD_LABELS.get(name) ?? name}: {missingWords(name, mode)}
+            <li key={name}>
+              <StatusBadge
+                tone={
+                  missingWords(name, mode) === NOT_IN_PAPER
+                    ? "neutral"
+                    : "warning"
+                }
+              >
+                {`${FIELD_LABELS.get(name) ?? name}: ${missingWords(name, mode)}`}
+              </StatusBadge>
             </li>
           ))}
         </ul>
       )}
 
       {anchors.length > 0 && (
-        <div className="flex flex-col gap-1">
-          <p className="text-sm font-medium">Source passages</p>
+        <div className="flex flex-col gap-2">
+          <p className="text-[13px] font-semibold text-primary">
+            Source passages
+          </p>
           <ul className="flex flex-wrap gap-2">
             {anchors.map((anchor) => (
               <li key={anchor}>
@@ -271,8 +295,22 @@ function SummaryBody({
                   type="button"
                   onClick={() => openAnchor(anchor)}
                   aria-label={`Open source passage ${anchor}`}
-                  className="border border-black bg-white px-2 py-0.5 text-sm"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-accent bg-tint/40 px-3 py-1 text-[13px] text-ink hover:bg-tint"
                 >
+                  <svg
+                    aria-hidden="true"
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="shrink-0"
+                  >
+                    <path d="M14 3H6v18h12V7zM14 3v4h4" />
+                  </svg>
                   {anchor}
                 </button>
               </li>
@@ -281,7 +319,7 @@ function SummaryBody({
         </div>
       )}
 
-      <p className="text-sm">
+      <p className={hintClass}>
         Written by {summary.provider}, model {summary.model}
       </p>
     </div>
@@ -307,7 +345,6 @@ export default function PaperSummary({
 }) {
   const bearer = useBearer();
 
-  const [open, setOpen] = useState(false);
   const [listState, setListState] = useState<
     "idle" | "loading" | "ready" | "error"
   >("idle");
@@ -369,8 +406,6 @@ export default function PaperSummary({
   // ------------------------------------------------------------ the list
 
   useEffect(() => {
-    if (!open) return;
-
     const controller = new AbortController();
     const signal = controller.signal;
 
@@ -445,7 +480,7 @@ export default function PaperSummary({
 
     void load();
     return () => controller.abort();
-  }, [open, reloads, apiBase, projectId, paperId, bearer]);
+  }, [reloads, apiBase, projectId, paperId, bearer]);
 
   // ----------------------------------------------------------- requesting
 
@@ -638,171 +673,153 @@ export default function PaperSummary({
   const abstractOnly = mode === ABSTRACT_ONLY;
 
   return (
-    <div className="mt-3 flex flex-col gap-2 border-t border-black pt-3">
+    <div className="flex flex-col gap-4">
+      <SummarizerLine
+        status={summarizer}
+        problem={summarizerProblem}
+      />
+
+      {mode === null && <Notice tone="info" message={NOTHING_TO_SUMMARIZE} />}
+
+      {abstractOnly && (
+        <p className="text-sm">
+          <StatusBadge tone="warning">{ABSTRACT_BADGE}</StatusBadge>
+        </p>
+      )}
+
       <div className="flex flex-wrap items-center gap-3">
-        <h5 className="font-medium">Summary</h5>
-        <button
-          type="button"
-          onClick={() => setOpen((value) => !value)}
-          aria-expanded={open}
-          aria-label={open ? "Hide the summaries" : "Show the summaries"}
-          className="border border-black bg-white px-4 py-1"
-        >
-          {open ? "Hide" : "Summaries"}
-        </button>
+        <div className="flex flex-wrap gap-1 rounded-lg bg-tint/50 p-1">
+          {LEVELS.map((entry) => {
+            const blocked =
+              mode === null || (abstractOnly && entry.key !== "tldr");
+            const held = summaries[entry.key] !== undefined;
+            return (
+              <button
+                key={entry.key}
+                type="button"
+                onClick={() => void request(entry.key, false)}
+                disabled={busy || blocked}
+                aria-label={`Show the ${entry.label} summary`}
+                aria-pressed={shown === entry.key}
+                className={`min-h-11 cursor-pointer rounded-md px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60 ${
+                  shown === entry.key
+                    ? "bg-primary text-white"
+                    : "text-ink not-disabled:hover:bg-tint"
+                }`}
+              >
+                {entry.label}
+                {held ? " · saved" : ""}
+              </button>
+            );
+          })}
+        </div>
+
+        {current !== undefined && (
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => void request(current.level as Level, true)}
+            disabled={busy}
+            aria-label="Write this summary again"
+          >
+            Write again
+          </Button>
+        )}
       </div>
 
-      {open && (
-        <div className="flex flex-col gap-2">
-          <SummarizerLine
-            status={summarizer}
-            problem={summarizerProblem}
-          />
+      {abstractOnly && <p className={hintClass}>{ABSTRACT_TLDR_ONLY}</p>}
 
-          {mode === null && <p className="text-sm">{NOTHING_TO_SUMMARIZE}</p>}
+      {listState === "loading" && <p className={hintClass}>Loading…</p>}
 
-          {abstractOnly && (
-            <p className="text-sm">
-              <span className="border border-black px-2 py-0.5">
-                {ABSTRACT_BADGE}
-              </span>
-            </p>
+      {listState === "error" && listProblem !== null && (
+        <Notice
+          tone="danger"
+          message={listProblem}
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setReloads((count) => count + 1)}
+            >
+              Retry
+            </Button>
+          }
+        />
+      )}
+
+      {job !== null && (
+        <div className="flex flex-col gap-3 rounded-lg border border-line bg-page p-4">
+          <p className="text-sm" aria-live="polite">
+            {jobWords("summarize", job.state)}
+            {jobLevel !== null && ` (${jobLevel})`}
+          </p>
+
+          {job.state === FAILED && job.error_message !== null && (
+            <Notice tone="danger" message={job.error_message} />
           )}
 
           <div className="flex flex-wrap items-center gap-3">
-            {LEVELS.map((entry) => {
-              const blocked =
-                mode === null || (abstractOnly && entry.key !== "tldr");
-              const held = summaries[entry.key] !== undefined;
-              return (
-                <button
-                  key={entry.key}
-                  type="button"
-                  onClick={() => void request(entry.key, false)}
-                  disabled={busy || blocked}
-                  aria-label={`Show the ${entry.label} summary`}
-                  aria-pressed={shown === entry.key}
-                  className={
-                    shown === entry.key
-                      ? "border-2 border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
-                      : "border border-black bg-white px-4 py-1 disabled:text-black"
-                  }
-                >
-                  {entry.label}
-                  {held ? " · saved" : ""}
-                </button>
-              );
-            })}
-
-            {current !== undefined && (
-              <button
+            {isActive(job.state) && (
+              <Button
                 type="button"
-                onClick={() => void request(current.level as Level, true)}
-                disabled={busy}
-                aria-label="Write this summary again"
-                className="border border-black bg-white px-4 py-1 disabled:text-black"
+                variant="secondary"
+                onClick={() => void act("cancel")}
+                disabled={requesting !== null}
+                aria-label="Cancel writing this summary"
               >
-                Write again
-              </button>
+                Cancel
+              </Button>
+            )}
+            {(job.state === FAILED || job.state === CANCELLED) && (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => void act("retry")}
+                disabled={requesting !== null}
+                aria-label="Write this summary again"
+              >
+                Retry
+              </Button>
             )}
           </div>
-
-          {abstractOnly && <p className="text-sm">{ABSTRACT_TLDR_ONLY}</p>}
-
-          {listState === "loading" && <p className="text-sm">Loading…</p>}
-
-          {listState === "error" && listProblem !== null && (
-            <div className="flex flex-col gap-2 border border-black p-3">
-              <p className="text-sm">{listProblem}</p>
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setReloads((count) => count + 1)}
-                  className="border border-black bg-white px-4 py-1"
-                >
-                  Retry
-                </button>
-              </div>
-            </div>
-          )}
-
-          {job !== null && (
-            <div className="flex flex-col gap-2 border border-black p-3">
-              <p className="text-sm" aria-live="polite">
-                {jobWords("summarize", job.state)}
-                {jobLevel !== null && ` (${jobLevel})`}
-              </p>
-
-              {job.state === FAILED && job.error_message !== null && (
-                <p className="text-sm">{job.error_message}</p>
-              )}
-
-              <div className="flex flex-wrap items-center gap-3">
-                {isActive(job.state) && (
-                  <button
-                    type="button"
-                    onClick={() => void act("cancel")}
-                    disabled={requesting !== null}
-                    aria-label="Cancel writing this summary"
-                    className="border border-black bg-white px-4 py-1 disabled:text-black"
-                  >
-                    Cancel
-                  </button>
-                )}
-                {(job.state === FAILED || job.state === CANCELLED) && (
-                  <button
-                    type="button"
-                    onClick={() => void act("retry")}
-                    disabled={requesting !== null}
-                    aria-label="Write this summary again"
-                    className="border border-black bg-white px-4 py-1 disabled:text-black"
-                  >
-                    Retry
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {watch.error !== null && <p className="text-sm">{watch.error}</p>}
-
-          {problem !== null && (
-            <p className="border border-black p-3 text-sm">{problem}</p>
-          )}
-
-          {current !== undefined && (
-            <SummaryBody
-              summary={current}
-              mode={mode}
-              fromSaved={saved[current.level] === true}
-              openAnchor={(value) => void openAnchor(value)}
-            />
-          )}
-
-          {listState === "ready" &&
-            current === undefined &&
-            mode !== null &&
-            problem === null &&
-            job === null && (
-              <p className="text-sm">
-                No summary yet. Choose a level above to ask for one.
-              </p>
-            )}
-
-          {anchor !== null && (
-            <PassagePanel
-              anchor={anchor}
-              passage={passage}
-              problem={passageProblem}
-              onClose={() => {
-                passageAbort.current?.abort();
-                setAnchor(null);
-                setPassage(null);
-                setPassageProblem(null);
-              }}
-            />
-          )}
         </div>
+      )}
+
+      {watch.error !== null && <Notice tone="danger" message={watch.error} />}
+
+      {problem !== null && <Notice tone="danger" message={problem} />}
+
+      {current !== undefined && (
+        <SummaryBody
+          summary={current}
+          mode={mode}
+          fromSaved={saved[current.level] === true}
+          openAnchor={(value) => void openAnchor(value)}
+        />
+      )}
+
+      {listState === "ready" &&
+        current === undefined &&
+        mode !== null &&
+        problem === null &&
+        job === null && (
+          <p className={hintClass}>
+            No summary yet. Choose a level above to ask for one.
+          </p>
+        )}
+
+      {anchor !== null && (
+        <PassagePanel
+          anchor={anchor}
+          passage={passage}
+          problem={passageProblem}
+          onClose={() => {
+            passageAbort.current?.abort();
+            setAnchor(null);
+            setPassage(null);
+            setPassageProblem(null);
+          }}
+        />
       )}
     </div>
   );

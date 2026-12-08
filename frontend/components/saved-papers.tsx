@@ -1,24 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useAuth } from "@clerk/nextjs";
-import PaperSummary from "@/components/paper-summary";
-import PaperUpload from "@/components/paper-upload";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { authorLine } from "@/components/search-results";
+import { Button, buttonClasses } from "@/components/ui/button";
+import { Card, CardHeader } from "@/components/ui/card";
+import { Notice } from "@/components/ui/notice";
+import { StatTile } from "@/components/ui/stat-tile";
+import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import {
-  accessLine,
-  authorLine,
-  citationLine,
-  fieldLine,
-  foundInLinks,
-  kindLine,
-  languageLine,
-  safeUrl,
-} from "@/components/search-results";
-import {
-  problemFrom,
-  UNREACHABLE,
+  isActive,
+  SERVICE_DOWN,
+  SIGN_IN_FAILED,
   UNREADABLE,
-  type SummarizerStatus,
+  useBearer,
+  wasAborted,
+  withTimeout,
 } from "@/lib/paper-api";
 
 export type SavedPaper = {
@@ -64,26 +61,106 @@ const STATUS_LABELS = new Map<string, string>([
   ["failed", "Full text failed"],
 ]);
 
-function signInFailed(): string {
-  return "Your sign-in was not accepted. Please sign in again.";
-}
-
-function serviceDown(): string {
-  return "The sign-in service is unavailable. Please try again in a moment.";
-}
+const STATUS_TONES = new Map<string, StatusTone>([
+  ["metadata_only", "neutral"],
+  ["pending", "warning"],
+  ["ready", "success"],
+  ["failed", "danger"],
+]);
 
 function unreachable(apiBase: string): string {
   return `Could not reach the server at ${apiBase}. Is the backend running?`;
 }
 
 function messageFor(statusCode: number, apiBase: string): string {
-  if (statusCode === 401) return signInFailed();
-  if (statusCode === 503) return serviceDown();
+  if (statusCode === 401) return SIGN_IN_FAILED;
+  if (statusCode === 503) return SERVICE_DOWN;
   if (statusCode === 403) {
     return "Your account is being deleted, so saved papers are unavailable.";
   }
   if (statusCode === 404) return "That project could not be found.";
   return `Something went wrong (HTTP ${statusCode}). The server is at ${apiBase}.`;
+}
+
+/** Read one project's papers. Returns null if aborted. */
+export function fetchSavedPapers(
+  apiBase: string,
+  bearer: () => Promise<string | null>,
+  projectId: string,
+  outer: AbortSignal,
+): Promise<{ rows: SavedPaper[] } | { error: string } | null> {
+  return withTimeout<{ rows: SavedPaper[] } | { error: string }>(
+    outer,
+    async (signal) => {
+      const token = await bearer();
+      if (signal.aborted) return null;
+      if (!token) return { error: SIGN_IN_FAILED };
+
+      let response: Response;
+      try {
+        response = await fetch(
+          // Encoded because the paper page takes the id from its address.
+          `${apiBase}/api/v1/projects/${encodeURIComponent(projectId)}/papers`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${token}` },
+            signal,
+          },
+        );
+      } catch (caught) {
+        if (wasAborted(caught, signal)) return null;
+        return { error: unreachable(apiBase) };
+      }
+      if (signal.aborted) return null;
+      if (!response.ok) return { error: messageFor(response.status, apiBase) };
+
+      try {
+        return { rows: (await response.json()) as SavedPaper[] };
+      } catch {
+        return signal.aborted ? null : { error: UNREADABLE };
+      }
+    },
+  );
+}
+
+/**
+ * Whether the paper's PDF is being read right now.
+ *
+ * The server sends the state of the latest job of any kind. A paper whose
+ * text is ready, or that has no PDF, can only be having a summary written.
+ */
+function beingRead(paper: SavedPaper): boolean {
+  return (
+    isActive(paper.latest_job_state) &&
+    paper.status !== "ready" &&
+    paper.status !== "metadata_only"
+  );
+}
+
+export function PaperBadges({ paper }: { paper: SavedPaper }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <StatusBadge tone={STATUS_TONES.get(paper.status) ?? "neutral"}>
+        {STATUS_LABELS.get(paper.status) ?? paper.status}
+      </StatusBadge>
+      {beingRead(paper) && (
+        <StatusBadge tone="warning">Reading the PDF</StatusBadge>
+      )}
+    </div>
+  );
+}
+
+function pdfWords(pages: number | null | undefined): string {
+  if (pages === null || pages === undefined) return "PDF";
+  return `PDF · ${pages} ${pages === 1 ? "page" : "pages"}`;
+}
+
+function Chip({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="rounded-full border border-line-strong px-2.5 py-0.5 text-[13px] text-muted">
+      {children}
+    </span>
+  );
 }
 
 export default function SavedPapers({
@@ -95,7 +172,7 @@ export default function SavedPapers({
   projectId: string;
   projectName: string;
 }) {
-  const { getToken } = useAuth();
+  const bearer = useBearer();
 
   const [papers, setPapers] = useState<SavedPaper[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -103,81 +180,21 @@ export default function SavedPapers({
   const [removing, setRemoving] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
 
-  // What the summarizer can do, asked once for the whole list rather
-  // than once per card.
-  const [summarizer, setSummarizer] = useState<SummarizerStatus | null>(null);
-  const [summarizerProblem, setSummarizerProblem] = useState<string | null>(
-    null,
-  );
-
-  const abortRef = useRef<AbortController | null>(null);
   // The project a reply belongs to, so a late answer for the project the
   // reader has just left cannot replace the new list.
   const wantedRef = useRef(projectId);
 
   useEffect(() => {
-    const aborts = abortRef;
-    return () => aborts.current?.abort();
-  }, []);
-
-  const token = useCallback(async (): Promise<string | null> => {
-    try {
-      return await getToken();
-    } catch {
-      // Never surface or log the token or the underlying error.
-      return null;
-    }
-  }, [getToken]);
-
-  const fetchPapers = useCallback(
-    async (
-      wanted: string,
-      signal: AbortSignal,
-    ): Promise<{ rows: SavedPaper[] } | { error: string } | null> => {
-      const bearer = await token();
-      if (signal.aborted) return null;
-      if (!bearer) return { error: signInFailed() };
-
-      let response: Response;
-      try {
-        response = await fetch(
-          `${apiBase}/api/v1/projects/${wanted}/papers`,
-          {
-            method: "GET",
-            headers: { Authorization: `Bearer ${bearer}` },
-            signal,
-          },
-        );
-      } catch (caught) {
-        if (signal.aborted || (caught as Error)?.name === "AbortError") {
-          return null;
-        }
-        return { error: unreachable(apiBase) };
-      }
-
-      if (signal.aborted) return null;
-      if (!response.ok) return { error: messageFor(response.status, apiBase) };
-
-      try {
-        const rows = (await response.json()) as SavedPaper[];
-        if (signal.aborted) return null;
-        return { rows };
-      } catch {
-        if (signal.aborted) return null;
-        return { error: "The server sent a response we could not read." };
-      }
-    },
-    [apiBase, token],
-  );
-
-  useEffect(() => {
-    abortRef.current?.abort();
     const controller = new AbortController();
-    abortRef.current = controller;
     wantedRef.current = projectId;
 
     async function start() {
-      const outcome = await fetchPapers(projectId, controller.signal);
+      const outcome = await fetchSavedPapers(
+        apiBase,
+        bearer,
+        projectId,
+        controller.signal,
+      );
       if (outcome === null || controller.signal.aborted) return;
       // Only answer for the project still being shown.
       if (wantedRef.current !== projectId) return;
@@ -192,283 +209,201 @@ export default function SavedPapers({
 
     void start();
     return () => controller.abort();
-  }, [fetchPapers, projectId, reloads]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const signal = controller.signal;
-
-    async function readStatus() {
-      const bearer = await token();
-      if (signal.aborted) return;
-      if (!bearer) {
-        setSummarizerProblem(signInFailed());
-        return;
-      }
-
-      let response: Response;
-      try {
-        response = await fetch(`${apiBase}/api/v1/summarizer/status`, {
-          method: "GET",
-          headers: { Authorization: `Bearer ${bearer}` },
-          signal,
-        });
-      } catch (caught) {
-        if (signal.aborted || (caught as Error)?.name === "AbortError") return;
-        setSummarizerProblem(UNREACHABLE);
-        return;
-      }
-      if (signal.aborted) return;
-
-      if (!response.ok) {
-        const refused = await problemFrom(response);
-        if (signal.aborted) return;
-        setSummarizerProblem(refused.message);
-        return;
-      }
-
-      try {
-        const read = (await response.json()) as SummarizerStatus;
-        if (signal.aborted) return;
-        setSummarizer(read);
-        setSummarizerProblem(null);
-      } catch {
-        if (signal.aborted) return;
-        setSummarizerProblem(UNREADABLE);
-      }
-    }
-
-    void readStatus();
-    return () => controller.abort();
-  }, [apiBase, token]);
-
-  // Read the list again without emptying it first, so a card that has
-  // just finished its work keeps its place on the page.
-  const refresh = useCallback(() => {
-    setReloads((count) => count + 1);
-  }, []);
+  }, [apiBase, bearer, projectId, reloads]);
 
   async function remove(paperId: string) {
     setConfirming(null);
     setRemoving(paperId);
     setError(null);
 
-    const bearer = await token();
-    if (!bearer) {
-      setRemoving(null);
-      setError(signInFailed());
-      return;
-    }
+    // Leaving the page does not stop a removal, so nothing aborts this
+    // signal; only the time limit applies.
+    const outcome = await withTimeout<{ done: true } | { error: string }>(
+      new AbortController().signal,
+      async (signal) => {
+        const token = await bearer();
+        if (signal.aborted) return null;
+        if (!token) return { error: SIGN_IN_FAILED };
 
-    let response: Response;
-    try {
-      response = await fetch(
-        `${apiBase}/api/v1/projects/${projectId}/papers/${paperId}`,
-        {
-          method: "DELETE",
-          headers: { Authorization: `Bearer ${bearer}` },
-        },
-      );
-    } catch {
-      setRemoving(null);
-      setError(unreachable(apiBase));
-      return;
-    }
+        let response: Response;
+        try {
+          response = await fetch(
+            `${apiBase}/api/v1/projects/${projectId}/papers/${paperId}`,
+            {
+              method: "DELETE",
+              headers: { Authorization: `Bearer ${token}` },
+              signal,
+            },
+          );
+        } catch {
+          return { error: unreachable(apiBase) };
+        }
+
+        // A paper that is already gone is simply gone.
+        if (!response.ok && response.status !== 404) {
+          return { error: messageFor(response.status, apiBase) };
+        }
+        return { done: true };
+      },
+    );
 
     setRemoving(null);
-
-    // A paper that is already gone is simply gone.
-    if (!response.ok && response.status !== 404) {
-      setError(messageFor(response.status, apiBase));
+    if (outcome === null) return;
+    if ("error" in outcome) {
+      setError(outcome.error);
       return;
     }
-
     setPapers((rows) => (rows ?? []).filter((row) => row.id !== paperId));
   }
 
   const rows = papers ?? [];
-  const pending = rows.find((row) => row.id === confirming);
+  // A failed load leaves an empty list, which must not be counted as one.
+  const loaded = papers !== null && (error === null || rows.length > 0);
 
   return (
-    <div className="flex flex-col gap-3">
-      <h3 className="font-medium">Saved papers in {projectName}</h3>
-
-      {papers === null && error === null && <p>Loading saved papers…</p>}
+    <>
+      {papers === null && error === null && (
+        <p role="status" className="text-muted">
+          Loading saved papers…
+        </p>
+      )}
 
       {error !== null && (
-        <div className="flex flex-col gap-2 border border-black p-3">
-          <p>{error}</p>
-          <div>
-            <button
-              type="button"
+        <Notice
+          tone="danger"
+          message={error}
+          action={
+            <Button
+              size="sm"
               onClick={() => {
                 setError(null);
                 setPapers(null);
                 setReloads((count) => count + 1);
               }}
-              className="border border-black bg-white px-4 py-1"
             >
               Retry
-            </button>
+            </Button>
+          }
+        />
+      )}
+
+      {loaded && (
+        <>
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <StatTile label="Saved papers" value={rows.length} />
+            <StatTile
+              label="PDFs attached"
+              value={rows.filter((row) => row.has_pdf === true).length}
+            />
+            <StatTile
+              label="Full text ready"
+              value={rows.filter((row) => row.status === "ready").length}
+            />
+            <StatTile label="Being read" value={rows.filter(beingRead).length} />
           </div>
-        </div>
-      )}
 
-      {papers !== null && error === null && (
-        <p>
-          {rows.length} {rows.length === 1 ? "paper" : "papers"}
-        </p>
-      )}
+          <Card as="section">
+            <CardHeader
+              title="Saved papers"
+              description={`${rows.length} ${
+                rows.length === 1 ? "paper" : "papers"
+              } in ${projectName}`}
+            />
 
-      {papers !== null && error === null && rows.length === 0 && (
-        <p>No saved papers yet. Save papers from the Search page.</p>
-      )}
+            {rows.length === 0 && (
+              <div className="flex flex-col items-start gap-4 p-5">
+                <p>No saved papers yet. Save papers from the Search page.</p>
+                <Link href="/search" className={buttonClasses("secondary")}>
+                  Find papers
+                </Link>
+              </div>
+            )}
 
-      {pending !== undefined && (
-        <div className="flex flex-col gap-2 border border-black p-3">
-          <p>
-            Remove &quot;{pending.title}&quot; from this project? The paper
-            stays available in search.
-          </p>
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => void remove(pending.id)}
-              disabled={removing !== null}
-              className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
-            >
-              Yes, remove it
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirming(null)}
-              className="border border-black bg-white px-4 py-1"
-            >
-              Keep it
-            </button>
-          </div>
-        </div>
-      )}
+            {rows.length > 0 && (
+              <ul className="divide-y divide-line">
+                {rows.map((paper) => (
+                  <li key={paper.id} className="flex flex-col gap-3 px-5 py-4">
+                    <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-6">
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <h3 className="text-base font-semibold break-words text-ink">
+                          <Link
+                            href={`/papers/${projectId}/${paper.id}`}
+                            className="hover:underline"
+                          >
+                            {paper.title}
+                          </Link>
+                        </h3>
+                        <p className="text-sm text-muted">
+                          {authorLine(paper.authors)}
+                        </p>
+                        <p className="text-sm text-muted">
+                          {paper.year ?? "Year unknown"}
+                          {" · "}
+                          {paper.venue ?? "Venue unknown"}
+                        </p>
+                        {(paper.open_access === true ||
+                          paper.has_pdf === true) && (
+                          <div className="mt-1 flex flex-wrap gap-2">
+                            {paper.open_access === true && (
+                              <Chip>Open access</Chip>
+                            )}
+                            {paper.has_pdf === true && (
+                              <Chip>{pdfWords(paper.pages)}</Chip>
+                            )}
+                          </div>
+                        )}
+                      </div>
 
-      {rows.length > 0 && (
-        <ul className="flex flex-col gap-3">
-          {rows.map((paper) => {
-            const link = safeUrl(paper.url);
-            const pdf = safeUrl(paper.pdf_url);
-            return (
-              <li key={paper.id} className="border border-black p-3">
-                <h4 className="font-medium">
-                  {link ? (
-                    <a
-                      href={link}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="underline"
-                    >
-                      {paper.title}
-                    </a>
-                  ) : (
-                    paper.title
-                  )}
-                </h4>
-
-                <p className="text-sm">{authorLine(paper.authors)}</p>
-
-                <p className="text-sm">
-                  {paper.year === null ? "Year unknown" : paper.year}
-                  {" · "}
-                  {paper.venue ?? "Venue unknown"}
-                </p>
-
-                {/* The same wording as a search result card, from the same
-                    helpers, so "unknown" reads identically on both pages. */}
-                <p className="text-sm">
-                  {kindLine(paper.kinds)}
-                  {" · "}
-                  {fieldLine(paper.field_tags)}
-                  {" · "}
-                  {languageLine(paper.language)}
-                </p>
-
-                <p className="text-sm">
-                  {citationLine(paper)}
-                  {" · "}
-                  {accessLine(paper.open_access)}
-                  {" · "}
-                  {pdf ? (
-                    <a
-                      href={pdf}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="underline"
-                    >
-                      PDF
-                    </a>
-                  ) : (
-                    "PDF: unknown"
-                  )}
-                </p>
-
-                <p className="text-sm">
-                  Found in:{" "}
-                  {foundInLinks(paper.sources).map((entry, index) => (
-                    <span key={entry.key}>
-                      {index > 0 && ", "}
-                      {entry.href ? (
-                        <a
-                          href={entry.href}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="underline"
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        <PaperBadges paper={paper} />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Remove ${paper.title}`}
+                          onClick={() => setConfirming(paper.id)}
+                          disabled={removing !== null}
                         >
-                          {entry.name}
-                        </a>
-                      ) : (
-                        entry.name
-                      )}
-                    </span>
-                  ))}
-                </p>
+                          Remove
+                        </Button>
+                      </div>
+                    </div>
 
-                <p className="text-sm">
-                  {STATUS_LABELS.get(paper.status) ?? paper.status}
-                </p>
-
-                <div className="mt-2">
-                  <button
-                    type="button"
-                    onClick={() => setConfirming(paper.id)}
-                    disabled={removing !== null}
-                    className="border border-black bg-white px-4 py-1 disabled:text-black"
-                  >
-                    Remove
-                  </button>
-                </div>
-
-                <PaperUpload
-                  apiBase={apiBase}
-                  projectId={projectId}
-                  paperId={paper.id}
-                  hasPdf={paper.has_pdf === true}
-                  pages={paper.pages ?? null}
-                  latestJobState={paper.latest_job_state ?? null}
-                  onChanged={refresh}
-                />
-
-                <PaperSummary
-                  apiBase={apiBase}
-                  projectId={projectId}
-                  paperId={paper.id}
-                  paperStatus={paper.status}
-                  hasAbstract={(paper.abstract ?? "").trim() !== ""}
-                  summarizer={summarizer}
-                  summarizerProblem={summarizerProblem}
-                />
-              </li>
-            );
-          })}
-        </ul>
+                    {confirming === paper.id && (
+                      <Notice
+                        tone="warning"
+                        message={
+                          <p>
+                            Remove &quot;{paper.title}&quot; from this project?
+                            The paper stays available in search.
+                          </p>
+                        }
+                        action={
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              onClick={() => void remove(paper.id)}
+                              disabled={removing !== null}
+                            >
+                              Yes, remove it
+                            </Button>
+                            <Button
+                              size="sm"
+                              onClick={() => setConfirming(null)}
+                            >
+                              Keep it
+                            </Button>
+                          </div>
+                        }
+                      />
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        </>
       )}
-    </div>
+    </>
   );
 }

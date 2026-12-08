@@ -367,3 +367,86 @@ export function useJobWatch({
   if (seen.key !== key) return { job: null, error: null };
   return { job: seen.job, error: seen.error };
 }
+
+// ------------------------------------------------------------- time limits
+
+/** How long one whole request may take, sign-in and reply included. */
+export const REQUEST_LIMIT_MS = 20_000;
+
+export const TOO_SLOW = "The server took too long to answer. Try again.";
+
+/**
+ * Run one request, giving up after the limit.
+ *
+ * Running out of time is an error a reader should see. An abort from
+ * `outer`, such as leaving the page, stays silent and gives null. The
+ * race also covers waiting for a token, which cannot be aborted itself.
+ */
+export async function withTimeout<T>(
+  outer: AbortSignal,
+  run: (signal: AbortSignal) => Promise<T | null>,
+): Promise<T | { error: string } | null> {
+  if (outer.aborted) return null;
+
+  const inner = new AbortController();
+  let giveUp: (outcome: { error: string } | null) => void = () => {};
+  const stopped = new Promise<{ error: string } | null>((resolve) => {
+    giveUp = resolve;
+  });
+
+  // Settled before the abort, so the request's own ending cannot win.
+  const leave = () => {
+    giveUp(null);
+    inner.abort();
+  };
+  const timer = setTimeout(() => {
+    giveUp({ error: TOO_SLOW });
+    inner.abort();
+  }, REQUEST_LIMIT_MS);
+  outer.addEventListener("abort", leave, { once: true });
+
+  try {
+    return await Promise.race([run(inner.signal), stopped]);
+  } finally {
+    clearTimeout(timer);
+    outer.removeEventListener("abort", leave);
+  }
+}
+
+// ------------------------------------------------------- summarizer status
+
+/** What the summarizer can do right now. Returns null if aborted. */
+export async function fetchSummarizerStatus(
+  apiBase: string,
+  bearer: () => Promise<string | null>,
+  signal: AbortSignal,
+): Promise<{ status: SummarizerStatus } | { error: string } | null> {
+  const token = await bearer();
+  if (signal.aborted) return null;
+  if (!token) return { error: SIGN_IN_FAILED };
+
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}/api/v1/summarizer/status`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+  } catch (caught) {
+    if (wasAborted(caught, signal)) return null;
+    return { error: UNREACHABLE };
+  }
+  if (signal.aborted) return null;
+
+  if (!response.ok) {
+    const refused = await problemFrom(response);
+    return signal.aborted ? null : { error: refused.message };
+  }
+
+  try {
+    const status = (await response.json()) as SummarizerStatus;
+    return signal.aborted ? null : { status };
+  } catch {
+    return signal.aborted ? null : { error: UNREADABLE };
+  }
+}

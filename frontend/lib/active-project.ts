@@ -8,6 +8,11 @@
 
 const KEY_PREFIX = "scholix:active-project:";
 
+/** Sent on window whenever a choice is stored, for this tab's listeners. */
+export const ACTIVE_PROJECT_EVENT = "scholix:active-project";
+
+export type ActiveProjectDetail = { userId: string; projectId: string };
+
 export function activeProjectKey(userId: string): string {
   return `${KEY_PREFIX}${userId}`;
 }
@@ -23,6 +28,11 @@ export function readActiveProjectId(userId: string): string | null {
 export function writeActiveProjectId(userId: string, projectId: string): void {
   try {
     window.localStorage.setItem(activeProjectKey(userId), projectId);
+    window.dispatchEvent(
+      new CustomEvent<ActiveProjectDetail>(ACTIVE_PROJECT_EVENT, {
+        detail: { userId, projectId },
+      }),
+    );
   } catch {
     // Nothing to do: the choice just will not be remembered.
   }

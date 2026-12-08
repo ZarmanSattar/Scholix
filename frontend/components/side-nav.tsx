@@ -82,7 +82,8 @@ const ACCOUNT_ITEMS = NAV_ITEMS.filter((item) => item.group === "account");
 const ORDERED_ITEMS = [...MAIN_ITEMS, ...ACCOUNT_ITEMS];
 
 function isActive(pathname: string, href: string): boolean {
-  if (href === "/") return pathname === "/";
+  // A paper's own page belongs to the Library.
+  if (href === "/") return pathname === "/" || pathname.startsWith("/papers/");
   // Whole segments only, so "/search" does not match "/searches".
   return pathname === href || pathname.startsWith(`${href}/`);
 }

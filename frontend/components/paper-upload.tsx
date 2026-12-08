@@ -10,6 +10,9 @@
  */
 
 import { useCallback, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { hintClass, labelClass } from "@/components/ui/field";
+import { Notice } from "@/components/ui/notice";
 import {
   CANCELLED,
   FAILED,
@@ -265,8 +268,8 @@ export default function PaperUpload({
     job === null && jobId === null && isActive(latestJobState);
 
   return (
-    <div className="mt-3 flex flex-col gap-2 border-t border-black pt-3">
-      <h5 className="font-medium">PDF</h5>
+    <div className="flex flex-col gap-4">
+      <h5 className="font-semibold text-ink">PDF</h5>
 
       <p className="text-sm">
         {hasPdf
@@ -278,100 +281,108 @@ export default function PaperUpload({
           : "No PDF attached yet."}
       </p>
 
-      <p className="text-sm">{LIMITS}</p>
+      <p className={hintClass}>{LIMITS}</p>
 
-      <label className="flex flex-col gap-1 text-sm">
-        <span>Choose a PDF to attach</span>
+      <label className="flex flex-col gap-1.5">
+        <span className={labelClass}>Choose a PDF to attach</span>
         <input
           ref={fileInput}
           type="file"
           accept="application/pdf,.pdf"
           disabled={busy || working}
           onChange={(event) => choose(event.target.files?.[0] ?? null)}
-          className="border border-black bg-white px-2 py-1"
+          className="w-full text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border file:border-solid file:border-line-strong file:bg-white file:px-4 file:py-2 file:font-medium file:text-ink hover:file:bg-page disabled:opacity-50"
         />
       </label>
 
-      {chooseProblem !== null && <p className="text-sm">{chooseProblem}</p>}
+      {chooseProblem !== null && (
+        <Notice tone="danger" message={chooseProblem} />
+      )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <button
+        <Button
           type="button"
+          variant="primary"
           onClick={() => void upload()}
           disabled={busy || working || chosen === null}
           aria-label={hasPdf ? "Replace the attached PDF" : "Attach a PDF"}
-          className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
         >
           {uploading ? "Sending…" : hasPdf ? "Replace PDF" : "Attach PDF"}
-        </button>
-        {chosen !== null && <span className="text-sm">{chosen.name}</span>}
+        </Button>
+        {chosen !== null && (
+          <span className="min-w-0 text-sm break-words">{chosen.name}</span>
+        )}
       </div>
 
-      {note !== null && <p className="text-sm">{note}</p>}
+      {note !== null && <Notice tone="info" message={note} />}
 
       {earlier && (
-        <div className="flex flex-col gap-2 border border-black p-3">
-          <p className="text-sm">
-            Work on this paper is already running. It was started earlier, so
-            it cannot be followed from here.
-          </p>
-          <div>
-            <button
-              type="button"
-              onClick={onChanged}
-              className="border border-black bg-white px-4 py-1"
-            >
+        <Notice
+          tone="info"
+          message={
+            <p className="text-sm">
+              Work on this paper is already running. It was started earlier, so
+              it cannot be followed from here.
+            </p>
+          }
+          action={
+            <Button type="button" variant="secondary" onClick={onChanged}>
               Check again
-            </button>
-          </div>
-        </div>
+            </Button>
+          }
+        />
       )}
 
       {job !== null && (
-        <div className="flex flex-col gap-2 border border-black p-3">
+        <div className="flex flex-col gap-3 rounded-lg border border-line bg-page p-4">
           <p className="text-sm" aria-live="polite">
             {jobWords("parse", job.state)}
           </p>
 
           {job.state === FAILED && job.error_message !== null && (
-            <p className="text-sm">{job.error_message}</p>
+            <Notice tone="danger" message={job.error_message} />
           )}
 
           <div className="flex flex-wrap items-center gap-3">
             {isActive(job.state) && (
-              <button
+              <Button
                 type="button"
+                variant="danger"
                 onClick={() => void act("cancel")}
                 disabled={busy}
                 aria-label="Cancel reading this PDF"
-                className="border border-black bg-white px-4 py-1 disabled:text-black"
               >
                 Cancel
-              </button>
+              </Button>
             )}
 
             {(job.state === FAILED || job.state === CANCELLED) && (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
                 onClick={() => void act("retry")}
                 disabled={busy}
                 aria-label="Read this PDF again"
-                className="border border-black bg-white px-4 py-1 disabled:text-black"
               >
                 Retry
-              </button>
+              </Button>
             )}
           </div>
         </div>
       )}
 
-      {watch.error !== null && <p className="text-sm">{watch.error}</p>}
+      {watch.error !== null && <Notice tone="danger" message={watch.error} />}
 
       {problem !== null && (
-        <div className="flex flex-col gap-1 border border-black p-3">
-          <p className="text-sm">{problem.message}</p>
-          {reason !== null && <p className="text-sm">{reason}</p>}
-        </div>
+        <Notice
+          tone="danger"
+          message={
+            <>
+              <p className="text-sm">{problem.message}</p>
+              {reason !== null && <p className="text-sm">{reason}</p>}
+            </>
+          }
+        />
       )}
     </div>
   );

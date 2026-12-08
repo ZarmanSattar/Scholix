@@ -2,6 +2,8 @@ import { Suspense } from "react";
 import { Show, SignInButton, SignUpButton, UserButton } from "@clerk/nextjs";
 import AccountGate from "@/components/account-gate";
 import AfterHydration from "@/components/after-hydration";
+import ProjectSwitcher from "@/components/project-switcher";
+import ProjectsProvider from "@/components/projects-provider";
 import SideNav from "@/components/side-nav";
 import { Button } from "@/components/ui/button";
 
@@ -52,19 +54,20 @@ function SignedIn({ children }: { children: React.ReactNode }) {
       </div>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 shrink-0 items-center justify-between border-b border-line bg-card px-4 md:px-6">
-          {/* Left area: reserved for the project switcher. */}
-          <div className="min-w-0" />
-          <Suspense>
-            <AfterHydration>
-              <UserButton />
-            </AfterHydration>
-          </Suspense>
-        </header>
+        <ProjectsProvider>
+          <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-line bg-card px-4 md:px-6">
+            <ProjectSwitcher />
+            <Suspense>
+              <AfterHydration>
+                <UserButton />
+              </AfterHydration>
+            </Suspense>
+          </header>
 
-        <main id="main" className="flex-1 min-w-0">
-          <AccountGate>{children}</AccountGate>
-        </main>
+          <main id="main" className="flex-1 min-w-0">
+            <AccountGate>{children}</AccountGate>
+          </main>
+        </ProjectsProvider>
       </div>
     </div>
   );
