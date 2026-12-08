@@ -298,9 +298,9 @@ def parse_handler(db: Session, job: Job, budget: Budget) -> None:
     built = passages.build(sections)
     if not built:
         raise JobError(
-            grobid.PARSER_UNREADABLE,
+            grobid.PARSER_NO_TEXT,
             retryable=False,
-            message=grobid.MESSAGES[grobid.PARSER_UNREADABLE],
+            message=grobid.MESSAGES[grobid.PARSER_NO_TEXT],
         )
 
     passages.save(db, job.paper_id, record.paper_hash, built)

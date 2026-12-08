@@ -40,6 +40,7 @@ MAX_SECTION_DEPTH = 8
 PARSER_UNAVAILABLE = "parser_unavailable"
 PARSER_REFUSED = "parser_refused"
 PARSER_UNREADABLE = "parser_unreadable"
+PARSER_NO_TEXT = "parser_no_text"
 
 MESSAGES = {
     PARSER_UNAVAILABLE: (
@@ -47,7 +48,14 @@ MESSAGES = {
         "Start it and try again."
     ),
     PARSER_REFUSED: "The PDF parser could not handle this file.",
-    PARSER_UNREADABLE: "The PDF parser sent something unreadable.",
+    PARSER_UNREADABLE: (
+        "The PDF parser's reply could not be understood. Try another copy "
+        "of this PDF."
+    ),
+    PARSER_NO_TEXT: (
+        "No main text was found in this PDF. It may be a scan or only "
+        "images. Try another copy, such as the arXiv or publisher PDF."
+    ),
 }
 
 
@@ -223,7 +231,7 @@ def read_tei(body: bytes) -> list[Section]:
             sections.append(Section(name=name, sentences=sentences))
 
     if not sections:
-        raise ParserError(PARSER_UNREADABLE, retryable=False)
+        raise ParserError(PARSER_NO_TEXT, retryable=False)
     return sections
 
 

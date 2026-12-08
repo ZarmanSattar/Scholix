@@ -750,6 +750,49 @@ def run():
         check("a non-loopback parser is refused as unavailable",
               _parser_refuses_remote(settings, queue, grobid, mine, A))
 
+        # ---- a reply with no main text, and one that makes no sense
+        no_text = ("No main text was found in this PDF. It may be a scan or "
+                   "only images. Try another copy, such as the arXiv or "
+                   "publisher PDF.")
+        unreadable = ("The PDF parser's reply could not be understood. Try "
+                      "another copy of this PDF.")
+
+        def tei_error(inside):
+            try:
+                grobid.read_tei(
+                    ('<TEI xmlns="http://www.tei-c.org/ns/1.0">' + inside)
+                    .encode())
+            except grobid.ParserError as error:
+                return error.code, error.retryable, error.message
+            return None
+
+        check("TEI with a body but no paragraphs has no main text",
+              tei_error('<text><body><div><head n="1">Title</head></div>'
+                        '</body></text></TEI>')
+              == ("parser_no_text", False, no_text))
+        check("malformed XML is still unreadable",
+              tei_error("<text><body>")
+              == ("parser_unreadable", False, unreadable))
+        check("TEI without a body is still unreadable",
+              tei_error("<text></text></TEI>")
+              == ("parser_unreadable", False, unreadable))
+
+        empty_paper = save_paper(mine.id, "Nothing To Read")
+        _, empty = upload(mine.id, empty_paper.id, make_pdf(1, "No passages"))
+        real_parse = grobid.parse_pdf
+        grobid.parse_pdf = lambda data, timeout=None: [
+            grobid.Section(name="1 Title", sentences=[
+                grobid.Sentence(text="  ", page=None)])]
+        try:
+            queue.run_once()
+        finally:
+            grobid.parse_pdf = real_parse
+        row = job_row(empty.job_id)
+        check("a parse that builds no passages fails with no main text",
+              row.state == "failed" and row.error_code == "parser_no_text"
+              and row.error_message == no_text and row.retryable is False
+              and paper_status(empty_paper.id) == "failed")
+
         # ---- an unknown kind of work
         # On a paper of its own, so it does not become another paper's
         # latest job state. The summarize handler is lifted out of the

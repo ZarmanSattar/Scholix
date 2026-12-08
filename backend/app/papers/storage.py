@@ -109,6 +109,17 @@ def delete_pdf(
     return True
 
 
+def delete_project_folder(
+    user_id: uuid.UUID | str, project_id: uuid.UUID | str
+) -> None:
+    """Remove everything stored for one project, when it is deleted."""
+    folder = user_folder(user_id) / "projects" / str(project_id)
+    if not _inside_root(folder):
+        return
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=False)
+
+
 def delete_user_folder(user_id: uuid.UUID | str) -> None:
     """Remove everything stored for one user, for account deletion."""
     folder = user_folder(user_id)

@@ -27,6 +27,13 @@ def user_pattern(user_id: uuid.UUID | str) -> str:
     return f"{KEY_PREFIX}:{user_id}:*"
 
 
+def project_pattern(
+    user_id: uuid.UUID | str, project_id: uuid.UUID | str
+) -> str:
+    """Every key belonging to one project of one user."""
+    return f"{KEY_PREFIX}:{user_id}:{project_id}:*"
+
+
 def client() -> "redis.Redis":
     return redis.Redis.from_url(
         settings.redis_url,
@@ -47,6 +54,32 @@ def reachable() -> bool:
     except Exception:
         # Any failure simply means the cache is not available.
         return False
+
+
+def delete_project_keys(
+    user_id: uuid.UUID | str, project_id: uuid.UUID | str
+) -> int:
+    """Remove one project's summary keys.
+
+    Raises if the cache cannot be reached; the caller decides whether that
+    matters.
+    """
+    connection = client()
+    try:
+        removed = 0
+        batch: list[str] = []
+        for key in connection.scan_iter(
+            match=project_pattern(user_id, project_id), count=SCAN_BATCH
+        ):
+            batch.append(key)
+            if len(batch) >= SCAN_BATCH:
+                removed += int(connection.delete(*batch) or 0)
+                batch = []
+        if batch:
+            removed += int(connection.delete(*batch) or 0)
+        return removed
+    finally:
+        connection.close()
 
 
 def delete_user_keys(user_id: uuid.UUID | str) -> int:
