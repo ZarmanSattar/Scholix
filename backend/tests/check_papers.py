@@ -857,13 +857,13 @@ def run():
         check("the export still has its agreed sections", set(data) == {
             "schema_version", "exported_at", "profile", "projects",
             "filter_presets", "papers", "analyses", "reports"})
-        check("the export still carries the paper fields it always did",
+        check("the export carries the agreed paper fields",
               all(set(entry) == {
                   "project_id", "title", "authors", "year", "venue", "type",
                   "language", "fields", "abstract", "doi", "arxiv_id",
                   "citation_count", "citation_source", "open_access",
                   "pdf_url", "url", "kinds", "field_tags", "sources",
-                  "status", "saved_at"} for entry in data["papers"]))
+                  "status", "saved_at", "id", "pdf", "summaries"} for entry in data["papers"]))
 
         # ---- account deletion
         redis_keys[f"summary:{owner_id}:x:y"] = "one"

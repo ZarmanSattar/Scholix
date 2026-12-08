@@ -458,7 +458,7 @@ def run():
             made = exports.create_export(clerk_user_id=A, db=db)
         with zipfile.ZipFile(exports.export_path(user.id, made.id)) as archive:
             data = json.loads(archive.read("data.json").decode("utf-8"))
-        check("export keeps schema_version 1", data["schema_version"] == 1)
+        check("export is at schema_version 2", data["schema_version"] == 2)
         check("export lists the agreed sections", set(data) == {
             "schema_version", "exported_at", "profile", "projects",
             "filter_presets", "papers", "analyses", "reports"})
@@ -470,7 +470,7 @@ def run():
                   "language", "fields", "abstract", "doi", "arxiv_id",
                   "citation_count", "citation_source", "open_access",
                   "pdf_url", "url", "kinds", "field_tags", "sources",
-                  "status", "saved_at"} for p in data["papers"])
+                  "status", "saved_at", "id", "pdf", "summaries"} for p in data["papers"])
               and all(p["status"] == "metadata_only" for p in data["papers"]))
         check("no other user's papers are exported",
               all(p["project_id"] != str(theirs.id) for p in data["papers"]))

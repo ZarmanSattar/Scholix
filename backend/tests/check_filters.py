@@ -794,7 +794,7 @@ def run():
         check("export lists the agreed sections", set(data) == {
             "schema_version", "exported_at", "profile", "projects",
             "filter_presets", "papers", "analyses", "reports"})
-        check("export keeps schema_version 1", data["schema_version"] == 1)
+        check("export is at schema_version 2", data["schema_version"] == 2)
         check("export includes the presets",
               len(data["filter_presets"]) == len(listing())
               and all(set(p) == {"id", "name", "filters", "created_at"}

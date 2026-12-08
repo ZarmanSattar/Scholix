@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -22,9 +22,11 @@ from app.api import exports
 from app.api.me import PreferencesUpdate, update_me
 from app.api.projects import ProjectCreate, create_project
 from app.api.saved_papers import PaperIn, save_paper
-from app.db.models import Project, User
+from app.core.config import settings
+from app.db.models import PaperFile, Passage, Project, Summary, User
 from app.db.session import SessionLocal
 from app.main import app
+from app.papers import storage
 
 A, B = "test_export_a", "test_export_b"
 results = []
@@ -69,6 +71,42 @@ def save_sample(user, title):
         )
 
 
+def attach_pdf(user, paper, data=None):
+    """Record a PDF for this paper, and store its bytes when given."""
+    if data is not None:
+        storage.write_pdf(user_id(user), paper.project_id, paper.id, data)
+    with SessionLocal() as db:
+        db.add(PaperFile(paper_id=paper.id, paper_hash="f" * 64,
+                         byte_size=len(data or b"gone"), pages=3,
+                         parser_version="hidden-parser"))
+        db.commit()
+
+
+def add_passage(paper, passage_id, body):
+    with SessionLocal() as db:
+        db.add(Passage(paper_id=paper.id, passage_id=passage_id, ordinal=1,
+                       section="2 Method > 2.1 Data", text=body, page=2,
+                       coords=[], text_hash="e" * 64, paper_hash="f" * 64,
+                       parser_version="hidden-parser"))
+        db.commit()
+
+
+def add_summary(paper, level, body, anchors=(), minutes=0):
+    """One stored summary. Each gets its own prompt version, to be unique."""
+    with SessionLocal() as db:
+        db.add(Summary(
+            paper_id=paper.id, level=level, mode="full_text",
+            summary_text=body, problem="A problem.",
+            incomplete_fields=["limitations"], source_anchors=list(anchors),
+            provider="local", model="test-model",
+            provider_model="hidden-provider-model",
+            prompt_version=uuid.uuid4().hex[:12],
+            parser_version="hidden-parser", paper_hash="f" * 64,
+            created_at=datetime.now(timezone.utc)
+            + timedelta(minutes=minutes)))
+        db.commit()
+
+
 def user_id(user):
     with SessionLocal() as db:
         return db.scalar(select(User.id).where(User.clerk_user_id == user))
@@ -96,6 +134,12 @@ def read_zip(response):
     return names, text, json.loads(text)
 
 
+def zip_files(response):
+    """Every file in the ZIP, by name."""
+    with zipfile.ZipFile(response.path) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
 def age(path, seconds):
     moment = time.time() - seconds
     os.utime(path, (moment, moment))
@@ -119,14 +163,36 @@ def refused_without_sign_in(method, path):
 
 
 real_root = exports.EXPORT_ROOT
+real_paper_root = settings.paper_root
 cleanup()
-with tempfile.TemporaryDirectory() as folder:
+with (tempfile.TemporaryDirectory() as folder,
+      tempfile.TemporaryDirectory() as paper_folder):
     exports.EXPORT_ROOT = Path(folder)
+    settings.paper_root = Path(paper_folder)
     try:
         setup(A, "Student A", "Alpha University", ["Alpha one", "Alpha two"])
         setup(B, "Student B", "Bravo University", ["Bravo secret"])
-        save_sample(A, "Alpha Saved Paper")
-        save_sample(B, "Bravo Saved Paper")
+        plain = save_sample(A, "Alpha Saved Paper")
+        full = save_sample(A, "Alpha Full Paper")
+        lost = save_sample(A, "Alpha Lost Paper")
+        theirs = save_sample(B, "Bravo Saved Paper")
+
+        a_pdf = b"%PDF-1.4 Alpha pdf bytes " + bytes(range(256)) * 40
+        b_pdf = b"%PDF-1.4 Bravo pdf bytes " + bytes(range(256)) * 40
+        attach_pdf(A, full, a_pdf)
+        attach_pdf(A, lost)
+        attach_pdf(B, theirs, b_pdf)
+        # The same anchor in both papers, so a mix-up would show.
+        add_passage(full, "p0001-aaaaaaaa", "Alpha passage text.")
+        add_passage(theirs, "p0001-aaaaaaaa", "Bravo passage text.")
+        add_passage(theirs, "p0002-bbbbbbbb", "Bravo other passage.")
+        add_summary(full, "structured", "Alpha structured.", minutes=9)
+        add_summary(full, "tldr", "Alpha old tldr.", minutes=-9)
+        add_summary(full, "overview", "Alpha overview.", minutes=5)
+        add_summary(full, "tldr", "Alpha new tldr.", anchors=[
+            "p9999-deadbeef", "p0001-aaaaaaaa", "p0002-bbbbbbbb"])
+        add_summary(theirs, "tldr", "Bravo summary.",
+                    anchors=["p0001-aaaaaaaa"])
 
         made = create(A)
         left = (made.expires_at - datetime.now(timezone.utc)).total_seconds()
@@ -141,9 +207,11 @@ with tempfile.TemporaryDirectory() as folder:
         check("browser is told not to cache it",
               "no-store" in headers.get("cache-control", ""))
         names, text, data = read_zip(response)
-        check("ZIP holds only data.json", names == ["data.json"])
+        pdf_name = f"pdfs/{full.id}.pdf"
+        check("ZIP holds only data.json and the reader's own PDFs",
+              sorted(names) == ["data.json", pdf_name])
         check("JSON has a version and date",
-              data.get("schema_version") == 1 and bool(data.get("exported_at")))
+              data.get("schema_version") == 2 and bool(data.get("exported_at")))
         check("JSON has only the agreed sections", set(data) == {
             "schema_version", "exported_at", "profile", "projects",
             "filter_presets", "papers", "analyses", "reports"})
@@ -159,22 +227,60 @@ with tempfile.TemporaryDirectory() as folder:
               and all(set(p) == {"id", "name", "created_at"} for p in data["projects"]))
         check("no other user's data", "Bravo" not in text and B not in text)
         check("own saved papers included",
-              [p["title"] for p in data["papers"]] == ["Alpha Saved Paper"])
+              [p["title"] for p in data["papers"]] == [
+                  "Alpha Lost Paper", "Alpha Full Paper", "Alpha Saved Paper"])
+        by_id = {p["id"]: p for p in data["papers"]}
+        plain_entry = by_id[str(plain.id)]
+        full_entry = by_id[str(full.id)]
+        lost_entry = by_id[str(lost.id)]
         check("saved papers carry their project, status and date",
               all(set(p) == {
-                  "project_id", "title", "authors", "year", "venue", "type",
+                  "id", "project_id", "title", "authors", "year", "venue", "type",
                   "language", "fields", "abstract", "doi", "arxiv_id",
                   "citation_count", "citation_source", "open_access",
                   "pdf_url", "url", "kinds", "field_tags", "sources",
-                  "status", "saved_at"} for p in data["papers"])
-              and data["papers"][0]["status"] == "metadata_only"
-              and data["papers"][0]["project_id"] in
-              {p["id"] for p in data["projects"]}
-              and bool(data["papers"][0]["saved_at"]))
+                  "status", "saved_at", "pdf", "summaries"}
+                  and p["status"] == "metadata_only"
+                  and p["project_id"] in {q["id"] for q in data["projects"]}
+                  and bool(p["saved_at"]) for p in data["papers"]))
         check("unknown paper metadata stays unknown",
-              data["papers"][0]["venue"] is None
-              and data["papers"][0]["doi"] is None
-              and data["papers"][0]["citation_count"] is None)
+              all(p["venue"] is None and p["doi"] is None
+                  and p["citation_count"] is None for p in data["papers"]))
+
+        files = zip_files(response)
+        pdf = full_entry["pdf"]
+        check("an uploaded PDF is described",
+              set(pdf) == {"file", "pages", "byte_size", "uploaded_at"}
+              and pdf["file"] == pdf_name and pdf["pages"] == 3
+              and pdf["byte_size"] == len(a_pdf) and bool(pdf["uploaded_at"]))
+        check("and its exact bytes are in the ZIP",
+              files.get(pdf_name) == a_pdf)
+        check("a PDF missing from disk is said to be missing",
+              lost_entry["pdf"]["file"] is None
+              and lost_entry["pdf"]["pages"] == 3
+              and f"pdfs/{lost.id}.pdf" not in files)
+        check("a paper with no PDF and no summaries says so",
+              plain_entry["pdf"] is None and plain_entry["summaries"] == [])
+        written = full_entry["summaries"]
+        check("summaries come in level order, newest first",
+              [s["summary_text"] for s in written] == [
+                  "Alpha new tldr.", "Alpha old tldr.", "Alpha overview.",
+                  "Alpha structured."])
+        check("summary sources resolve inside their own paper only",
+              written[0]["sources"] == [
+                  {"id": "p9999-deadbeef", "section": None, "page": None,
+                   "text": None},
+                  {"id": "p0001-aaaaaaaa", "section": "2 Method > 2.1 Data",
+                   "page": 2, "text": "Alpha passage text."},
+                  {"id": "p0002-bbbbbbbb", "section": None, "page": None,
+                   "text": None}])
+        check("summaries carry only the agreed fields",
+              all(set(s) == {
+                  "level", "mode", "summary_text", "problem", "methodology",
+                  "results", "limitations", "incomplete_fields", "sources",
+                  "provider", "model", "prompt_version", "written_at"}
+                  for s in written)
+              and "hidden-" not in text and "f" * 64 not in text)
         check("later data types are still empty",
               data["analyses"] == [] and data["reports"] == [])
 
@@ -186,6 +292,38 @@ with tempfile.TemporaryDirectory() as folder:
         _, other_text, _ = read_zip(download(B, other.id)[1])
         check("second user gets only own data",
               "Bravo secret" in other_text and "Alpha" not in other_text)
+        other_files = zip_files(download(B, other.id)[1])
+        check("no PDF, summary or passage crosses between users",
+              other_files.get(f"pdfs/{theirs.id}.pdf") == b_pdf
+              and len(other_files) == 2
+              and "Bravo summary." in other_text
+              and "Bravo passage text." in other_text
+              and all(b"Bravo" not in body for body in files.values())
+              and all(b"Alpha" not in body for body in other_files.values()))
+
+        real_open, broken = zipfile.ZipFile.open, []
+
+        def failing_open(archive, name, mode="r", **kwargs):
+            """A disk that gives out part way through a PDF."""
+            target = real_open(archive, name, mode, **kwargs)
+            if mode == "w" and str(getattr(name, "filename", "")).endswith(
+                    ".pdf"):
+                def write(chunk):
+                    broken.append(type(target).write(target, chunk[:100]))
+                    raise OSError("read failed")
+                target.write = write
+            return target
+
+        zipfile.ZipFile.open = failing_open
+        try:
+            cut = create(A)
+        finally:
+            zipfile.ZipFile.open = real_open
+        names, _, cut_data = read_zip(download(A, cut.id)[1])
+        check("a PDF that fails part way is left out, not cut short",
+              broken and names == ["data.json"]
+              and all(not p["pdf"] or p["pdf"]["file"] is None
+                      for p in cut_data["papers"]))
 
         saved = exports.export_path(user_id(A), made.id)
         age(saved, 14 * 60)
@@ -200,6 +338,7 @@ with tempfile.TemporaryDirectory() as folder:
         check("old files are cleared on next export", not stale.exists())
     finally:
         exports.EXPORT_ROOT = real_root
+        settings.paper_root = real_paper_root
         cleanup()
 
 check("test users removed", user_id(A) is None and user_id(B) is None)

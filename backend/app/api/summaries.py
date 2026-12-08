@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.api.me import get_me
 from app.api.saved_papers import _own_paper, _own_project
 from app.core.auth import get_current_clerk_user_id
-from app.db.models import Passage
+from app.db.models import Passage, Summary
 from app.db.session import get_db
 from app.papers import jobs as queue
 from app.summarize import (
@@ -51,7 +51,7 @@ class AnchorDetail(BaseModel):
 
 
 class SummaryOut(BaseModel):
-    """One summary as it is stored and cached, plus its anchor details."""
+    """One summary as it is stored and cached, plus what is worked out."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -74,6 +74,11 @@ class SummaryOut(BaseModel):
     parser_version: str
     # Whether this one is kept in the database, rather than only cached.
     stored: bool = False
+    # Whether asking again now would give this same summary, and if not,
+    # why not: "paper", "parser", "prompt" and "model", in that order.
+    # Worked out for each reply and never stored or cached.
+    current: bool = True
+    outdated: list[str] = []
 
 
 class SummaryRequest(BaseModel):
@@ -155,6 +160,28 @@ def _as_out(
     return entries
 
 
+def _outdated(
+    row: Summary, now: summarizer.Identity | None, provider_model: str
+) -> list[str]:
+    """Why this stored summary is not the one a new request would use."""
+    reasons: list[str] = []
+    if (
+        now is None
+        or row.mode != now.mode
+        or row.paper_hash != now.paper_hash
+    ):
+        # Written from another PDF, or from the abstract before there was
+        # one. Which parser read it says nothing more.
+        reasons.append("paper")
+    elif row.parser_version != now.parser_version:
+        reasons.append("parser")
+    if row.prompt_version != prompts.PROMPT_VERSION:
+        reasons.append("prompt")
+    if row.provider_model != provider_model:
+        reasons.append("model")
+    return reasons
+
+
 @router.get(
     "/{project_id}/papers/{paper_id}/summaries",
     response_model=list[SummaryOut],
@@ -165,18 +192,37 @@ def list_summaries(
     clerk_user_id: str = Depends(get_current_clerk_user_id),
     db: Session = Depends(get_db),
 ) -> list[SummaryOut]:
-    """The newest valid summary this paper has at each level."""
+    """One summary per level: the current one, or else the newest.
+
+    A summary that is no longer current says why.
+    """
     user = get_me(clerk_user_id=clerk_user_id, db=db)
     project = _own_project(db, user.id, project_id)
     paper = _own_paper(db, project.id, paper_id)
 
-    newest = cache.latest(db, paper.id)
-    payloads = [
-        cache.payload_of(newest[level])
-        for level in prompts.LEVELS
-        if level in newest
-    ]
-    return _as_out(db, paper.id, payloads, stored=True)
+    now = summarizer.current_identity(db, paper)
+    provider_model = provider.provider_model()
+    rows = db.execute(
+        select(Summary)
+        .where(Summary.paper_id == paper.id)
+        .order_by(Summary.created_at.desc(), Summary.id.desc())
+    ).scalars()
+
+    chosen: dict[str, tuple[Summary, list[str]]] = {}
+    for row in rows:
+        reasons = _outdated(row, now, provider_model)
+        # Newest first, so only a current row may replace an earlier pick.
+        if row.level not in chosen or (chosen[row.level][1] and not reasons):
+            chosen[row.level] = (row, reasons)
+
+    picked = [chosen[level] for level in prompts.LEVELS if level in chosen]
+    out = _as_out(
+        db, paper.id, [cache.payload_of(row) for row, _ in picked], stored=True
+    )
+    for entry, (_, reasons) in zip(out, picked):
+        entry.current = not reasons
+        entry.outdated = reasons
+    return out
 
 
 @router.post(

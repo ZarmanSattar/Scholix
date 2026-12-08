@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Job, PaperFile, SavedPaper
+from app.db.models import Job, PaperFile, Passage, SavedPaper
 from app.papers import passages
 from app.summarize import cache, chunker, prompts, provider, validator
 
@@ -155,6 +155,40 @@ def identity(db: Session, paper: SavedPaper, mode: str) -> Identity:
     return Identity(
         mode=mode, paper_hash=paper_hash, parser_version=parser_version
     )
+
+
+def current_identity(db: Session, paper: SavedPaper) -> Identity | None:
+    """What a summary asked for now would belong to, or nothing.
+
+    The same answer as identity(db, paper, mode_for(db, paper)), from one
+    passage instead of all of them: every passage in use comes from the
+    same parse.
+    """
+    if paper.status == "ready":
+        first = db.execute(
+            select(Passage.paper_hash, Passage.parser_version)
+            .where(
+                Passage.paper_id == paper.id,
+                Passage.superseded.is_(False),
+            )
+            .order_by(Passage.ordinal)
+            .limit(1)
+        ).first()
+        if first is not None:
+            record = db.execute(
+                select(PaperFile).where(PaperFile.paper_id == paper.id)
+            ).scalar_one_or_none()
+            return Identity(
+                mode=FULL_TEXT,
+                paper_hash=(
+                    first.paper_hash if record is None else record.paper_hash
+                ),
+                parser_version=first.parser_version,
+            )
+
+    if (paper.abstract or "").strip():
+        return identity(db, paper, ABSTRACT_ONLY)
+    return None
 
 
 # --------------------------------------------------------- asking the model

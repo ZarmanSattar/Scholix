@@ -2072,8 +2072,9 @@ def run():
               foreign not in places
               and [detail.model_dump() for detail in details
                    if detail.id == foreign] == [{"id": foreign, **blank}])
-        check("the whole list reads the passages once",
-              len(passage_reads) == 1)
+        check("the whole list reads the passages twice: the current parse "
+              "and every anchor at once",
+              len(passage_reads) == 2)
 
         answer, code = ask(mine.id, nested, "structured")
         check("a ready answer carries the same anchor details",
@@ -2115,6 +2116,127 @@ def run():
               len(nested_list) == 1
               and all(detail.field is None
                       for detail in nested_list[0].anchor_details))
+
+        # ------------------------------------------- current or out of date
+        fresh()
+        from datetime import datetime, timedelta, timezone
+
+        def both_identities(paper_id):
+            """The quick identity, and the one a request works out."""
+            with session.SessionLocal() as db:
+                paper = db.get(SavedPaper, paper_id)
+                mode = summarizer.mode_for(db, paper)
+                return (
+                    summarizer.current_identity(db, paper),
+                    None if mode is None
+                    else summarizer.identity(db, paper, mode),
+                )
+
+        waiting = make_paper(A, mine.id, "Still Being Read",
+                             sections=THIN_SECTIONS, status="pending",
+                             abstract="An abstract that stands in meanwhile.")
+        quick, full = both_identities(ready)
+        check("the current identity of a full text paper is the real one",
+              quick == full and quick.mode == validator.FULL_TEXT)
+        quick, full = both_identities(abstract_paper)
+        check("the current identity of an abstract-only paper is the real one",
+              quick == full and quick.mode == validator.ABSTRACT_ONLY)
+        quick, full = both_identities(waiting)
+        check("and so is that of a paper whose PDF is still being read",
+              quick == full and quick.mode == validator.ABSTRACT_ONLY)
+        check("a paper with nothing has no current identity",
+              both_identities(bare) == (None, None))
+
+        dated = make_paper(A, mine.id, "A Dated Paper",
+                           sections=PAPER_SECTIONS)
+        ask(mine.id, dated, "tldr")
+        queue.run_once()
+
+        def list_dated():
+            return with_db(summaries_api.list_summaries, clerk_user_id=A,
+                           project_id=mine.id, paper_id=dated)
+
+        listed = list_dated()
+        check("a freshly written summary is current",
+              len(listed) == 1 and listed[0].current is True
+              and listed[0].outdated == [])
+
+        marks, _ = both_identities(dated)
+
+        def add_row(text_, minutes=0, **changes):
+            """One stored TLDR, current except for what is changed."""
+            values = {
+                "paper_id": dated,
+                "level": "tldr",
+                "mode": marks.mode,
+                "summary_text": text_,
+                "incomplete_fields": [],
+                "source_anchors": [],
+                "provider": "local",
+                "model": OLLAMA_MODEL,
+                "provider_model": provider.provider_model(),
+                "prompt_version": prompts.PROMPT_VERSION,
+                "parser_version": marks.parser_version,
+                "paper_hash": marks.paper_hash,
+                "created_at": datetime.now(timezone.utc)
+                + timedelta(minutes=minutes),
+                **changes,
+            }
+            with session.SessionLocal() as db:
+                db.add(Summary(**values))
+                db.commit()
+
+        def reasons_for(**changes):
+            clear_summaries(dated)
+            add_row("An older summary.", **changes)
+            entry = list_dated()[0]
+            return entry.current, entry.outdated
+
+        check("another prompt version is out of date for that reason",
+              reasons_for(prompt_version="old") == (False, ["prompt"]))
+        check("another provider or model is out of date for that reason",
+              reasons_for(provider_model="groq:other") == (False, ["model"]))
+        check("another copy of the paper is out of date for that reason only",
+              reasons_for(paper_hash="0" * 64) == (False, ["paper"]))
+        check("another parser on the same PDF is out of date for that reason",
+              reasons_for(parser_version="old") == (False, ["parser"]))
+        check("a summary of the abstract is out of date once there is a PDF",
+              reasons_for(mode=validator.ABSTRACT_ONLY, paper_hash="1" * 64,
+                          parser_version="abstract") == (False, ["paper"]))
+        check("several reasons come in a fixed order",
+              reasons_for(parser_version="old", prompt_version="old",
+                          provider_model="groq:other")
+              == (False, ["parser", "prompt", "model"]))
+
+        clear_summaries(dated)
+        add_row("The oldest.", minutes=-9, prompt_version="older")
+        add_row("The newer.", minutes=5, prompt_version="old")
+        listed = list_dated()
+        check("with no current summary the newest one is listed",
+              [entry.summary_text for entry in listed] == ["The newer."]
+              and listed[0].outdated == ["prompt"])
+        add_row("The current one.")
+        listed = list_dated()
+        check("a current summary is listed before a newer outdated one",
+              [entry.summary_text for entry in listed] == ["The current one."]
+              and listed[0].current is True and listed[0].outdated == [])
+
+        FakeRedis.store.clear()
+        from_store, store_code = ask(mine.id, dated, "tldr")
+        cached_values = list(FakeRedis.store.values())
+        from_cache, cache_code = ask(mine.id, dated, "tldr")
+        check("a stored answer and a cached answer are both current",
+              store_code == cache_code == 200 and len(cached_values) == 1
+              and all(answer.summary.summary_text == "The current one."
+                      and answer.summary.current is True
+                      and answer.summary.outdated == []
+                      for answer in (from_store, from_cache)))
+        check("current and outdated are never stored or cached",
+              not {"current", "outdated"} & (
+                  set(Summary.__table__.columns.keys())
+                  | set(cache.PAYLOAD_KEYS))
+              and all(not {"current", "outdated"} & set(json.loads(value))
+                      for value in cached_values))
 
         # ------------------------------------------------------- the status
         fresh()
