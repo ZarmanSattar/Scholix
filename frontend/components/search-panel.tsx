@@ -11,6 +11,7 @@ import {
 import Link from "next/link";
 import { useAuth } from "@clerk/nextjs";
 import { SOURCES } from "@/components/preferences-form";
+import { useProjects } from "@/components/projects-provider";
 import FilterPresets from "@/components/filter-presets";
 import SearchFilters, {
   type FilterDraft,
@@ -33,10 +34,16 @@ import {
   type SaveState,
   type SearchReply,
 } from "@/components/search-results";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import {
-  resolveActiveProject,
-  writeActiveProjectId,
-} from "@/lib/active-project";
+  checkboxClass,
+  hintClass,
+  inputClass,
+  labelClass,
+  selectClass,
+} from "@/components/ui/field";
+import { Notice } from "@/components/ui/notice";
 import { samePaper, type PaperLike } from "@/lib/paper-identity";
 import {
   matchSuggestions,
@@ -145,7 +152,12 @@ type ModelState = {
   load_seconds: number | null;
 };
 
-type SaveTarget = { id: string; name: string };
+/** One half of the sort control. */
+function sortClass(chosen: boolean): string {
+  return `min-h-11 cursor-pointer rounded-md px-4 text-sm font-medium ${
+    chosen ? "bg-primary text-white" : "text-ink hover:bg-tint"
+  }`;
+}
 
 /** Only the parts of a result that decide whether it is the same paper. */
 function asIdentity(paper: {
@@ -179,6 +191,15 @@ export default function SearchPanel({
   sessionId: string | null;
 }) {
   const { getToken } = useAuth();
+  // Shared with the top bar, so both always name the same project.
+  const {
+    projects,
+    status: projectsStatus,
+    error: projectsError,
+    activeId,
+    setActive,
+    reload: reloadProjects,
+  } = useProjects();
 
   const [account, setAccount] = useState<Account | null>(null);
   const [query, setQuery] = useState("");
@@ -190,10 +211,6 @@ export default function SearchPanel({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [draft, setDraft] = useState<FilterDraft>(() => emptyDraft([]));
 
-  const [projects, setProjects] = useState<SaveTarget[] | null>(null);
-  const [projectsError, setProjectsError] = useState<string | null>(null);
-  const [projectReloads, setProjectReloads] = useState(0);
-  const [chosenProject, setChosenProject] = useState<string | null>(null);
   // Carries the project it belongs to, so it is never read for another.
   const [saved, setSaved] = useState<{
     projectId: string;
@@ -435,78 +452,6 @@ export default function SearchPanel({
 
   // ------------------------------------------------------- saving papers
 
-  const fetchProjects = useCallback(
-    async (
-      signal: AbortSignal,
-    ): Promise<{ rows: SaveTarget[] } | { error: string } | null> => {
-      const bearer = await token();
-      if (signal.aborted) return null;
-      if (!bearer) return { error: signInFailed() };
-
-      let response: Response;
-      try {
-        response = await fetch(`${apiBase}/api/v1/projects`, {
-          method: "GET",
-          headers: { Authorization: `Bearer ${bearer}` },
-          signal,
-        });
-      } catch (caught) {
-        if (signal.aborted || (caught as Error)?.name === "AbortError") {
-          return null;
-        }
-        return { error: unreachable(apiBase) };
-      }
-
-      if (signal.aborted) return null;
-      if (!response.ok) {
-        return {
-          error:
-            response.status === 401
-              ? signInFailed()
-              : response.status === 503
-                ? serviceDown()
-                : `Could not load your projects (HTTP ${response.status}).`,
-        };
-      }
-
-      try {
-        const rows = (await response.json()) as SaveTarget[];
-        if (signal.aborted) return null;
-        return { rows };
-      } catch {
-        if (signal.aborted) return null;
-        return { error: "The server sent a response we could not read." };
-      }
-    },
-    [apiBase, token],
-  );
-
-  // Searching must work whether or not this succeeds.
-  useEffect(() => {
-    const controller = new AbortController();
-
-    async function start() {
-      const outcome = await fetchProjects(controller.signal);
-      if (outcome === null || controller.signal.aborted) return;
-      if ("error" in outcome) {
-        setProjectsError(outcome.error);
-        setProjects([]);
-        return;
-      }
-      setProjectsError(null);
-      setProjects(outcome.rows);
-      setChosenProject(
-        resolveActiveProject(
-          userId,
-          outcome.rows.map((row) => row.id),
-        ),
-      );
-    }
-
-    void start();
-    return () => controller.abort();
-  }, [fetchProjects, userId, projectReloads]);
-
   const fetchSaved = useCallback(
     async (
       projectId: string,
@@ -538,9 +483,9 @@ export default function SearchPanel({
   );
 
   useEffect(() => {
-    if (chosenProject === null) return;
+    if (activeId === null) return;
     const controller = new AbortController();
-    const wanted = chosenProject;
+    const wanted = activeId;
 
     async function start() {
       const rows = await fetchSaved(wanted, controller.signal);
@@ -552,20 +497,14 @@ export default function SearchPanel({
 
     void start();
     return () => controller.abort();
-  }, [fetchSaved, chosenProject]);
-
-  function chooseProject(projectId: string) {
-    setChosenProject(projectId);
-    // Choosing where to save also sets the project the Dashboard opens in.
-    writeActiveProjectId(userId, projectId);
-  }
+  }, [fetchSaved, activeId]);
 
   function saveKey(projectId: string, paperId: string): string {
     return `${projectId}\u0000${paperId}`;
   }
 
   async function savePaper(paper: Paper) {
-    const projectId = chosenProject;
+    const projectId = activeId;
     if (projectId === null) return;
     const key = saveKey(projectId, paper.id);
 
@@ -688,7 +627,7 @@ export default function SearchPanel({
             Authorization: `Bearer ${bearer}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ project_id: chosenProject }),
+          body: JSON.stringify({ project_id: activeId }),
           signal: controller.signal,
         });
         if (controller.signal.aborted || !response.ok) return;
@@ -708,7 +647,7 @@ export default function SearchPanel({
 
     void start();
     return () => controller.abort();
-  }, [apiBase, token, chosenProject, savedCount]);
+  }, [apiBase, token, activeId, savedCount]);
 
   // Nothing is offered until typing pauses.
   useEffect(() => {
@@ -1173,15 +1112,15 @@ export default function SearchPanel({
 
   // No project means no Save buttons at all.
   const saveControl: SaveControl | undefined =
-    chosenProject === null
+    activeId === null
       ? undefined
       : {
           stateFor: (paper: Paper) => {
-            const explicit = saveStates[saveKey(chosenProject, paper.id)];
+            const explicit = saveStates[saveKey(activeId, paper.id)];
             if (explicit !== undefined) return explicit;
             if (
               saved !== null &&
-              saved.projectId === chosenProject &&
+              saved.projectId === activeId &&
               saved.papers.some((row) => samePaper(asIdentity(paper), row))
             ) {
               return "saved";
@@ -1189,7 +1128,7 @@ export default function SearchPanel({
             return "idle";
           },
           errorFor: (paper: Paper) =>
-            saveErrors[saveKey(chosenProject, paper.id)] ?? null,
+            saveErrors[saveKey(activeId, paper.id)] ?? null,
           onSave: (paper: Paper) => {
             void savePaper(paper);
           },
@@ -1210,163 +1149,188 @@ export default function SearchPanel({
 
   if (account?.kind === "deleting") {
     return (
-      <div className="border border-black p-3">
-        <p>
-          Your account is being deleted, so searching is switched off. You can
-          follow the progress on the{" "}
-          <Link href="/privacy" className="underline">
-            Privacy page
-          </Link>
-          .
-        </p>
-      </div>
+      <Notice
+        tone="warning"
+        message={
+          <p>
+            Your account is being deleted, so searching is switched off. You can
+            follow the progress on the{" "}
+            <Link href="/privacy" className="text-primary underline">
+              Privacy page
+            </Link>
+            .
+          </p>
+        }
+      />
     );
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <form
-        className="flex flex-col gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (trimmed === "" || busy) return;
-          // Pressing Search cancels any filter change still waiting.
-          stopAutoTimer();
-          if (checked.filters === null) return;
-          submittedRef.current = trimmed;
-          void begin(trimmed, checked.filters);
-        }}
-      >
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Search papers</span>
-          <input
-            type="text"
-            value={query}
-            maxLength={MAX_QUERY}
-            autoComplete="off"
-            role="combobox"
-            aria-expanded={options.length > 0}
-            aria-controls="scholix-suggestions"
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setSuggestOpen(true);
-              setHighlighted(-1);
-            }}
-            onBlur={() => closeSuggestions()}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                closeSuggestions();
-                return;
-              }
-              if (options.length === 0) return;
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                setHighlighted((current) =>
-                  current + 1 >= options.length ? 0 : current + 1,
-                );
-              } else if (event.key === "ArrowUp") {
-                event.preventDefault();
-                setHighlighted((current) =>
-                  current <= 0 ? options.length - 1 : current - 1,
-                );
-              } else if (event.key === "Enter" && highlighted >= 0) {
-                // Choosing a suggestion searches for it instead of
-                // submitting what is in the box.
-                event.preventDefault();
-                chooseSuggestion(options[highlighted]);
-              }
-            }}
-            className="border border-black bg-white px-2 py-1"
-          />
-        </label>
-
-        {options.length > 0 && (
-          <ul
-            id="scholix-suggestions"
-            role="listbox"
-            className="flex flex-col border border-black"
-          >
-            {options.map((option, index) => (
-              <li key={option} role="presentation">
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={index === highlighted}
-                  // The input's blur would fire first and close the list.
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => chooseSuggestion(option)}
-                  className={
-                    index === highlighted
-                      ? "w-full bg-black px-2 py-1 text-left text-white"
-                      : "w-full bg-white px-2 py-1 text-left"
-                  }
+    <div className="flex flex-col gap-6">
+      <Card className="p-5">
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (trimmed === "" || busy) return;
+            // Pressing Search cancels any filter change still waiting.
+            stopAutoTimer();
+            if (checked.filters === null) return;
+            submittedRef.current = trimmed;
+            void begin(trimmed, checked.filters);
+          }}
+        >
+          <div className="relative">
+            <label className="flex flex-col gap-1.5">
+              <span className={labelClass}>Search papers</span>
+              <span className="relative block">
+                <svg
+                  aria-hidden="true"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted"
                 >
-                  {option}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-4-4" />
+                </svg>
+                <input
+                  type="text"
+                  value={query}
+                  maxLength={MAX_QUERY}
+                  autoComplete="off"
+                  role="combobox"
+                  aria-expanded={options.length > 0}
+                  aria-controls="scholix-suggestions"
+                  onChange={(event) => {
+                    setQuery(event.target.value);
+                    setSuggestOpen(true);
+                    setHighlighted(-1);
+                  }}
+                  onBlur={() => closeSuggestions()}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      closeSuggestions();
+                      return;
+                    }
+                    if (options.length === 0) return;
+                    if (event.key === "ArrowDown") {
+                      event.preventDefault();
+                      setHighlighted((current) =>
+                        current + 1 >= options.length ? 0 : current + 1,
+                      );
+                    } else if (event.key === "ArrowUp") {
+                      event.preventDefault();
+                      setHighlighted((current) =>
+                        current <= 0 ? options.length - 1 : current - 1,
+                      );
+                    } else if (event.key === "Enter" && highlighted >= 0) {
+                      // Choosing a suggestion searches for it instead of
+                      // submitting what is in the box.
+                      event.preventDefault();
+                      chooseSuggestion(options[highlighted]);
+                    }
+                  }}
+                  className={`min-h-11 pl-10 ${inputClass}`}
+                />
+              </span>
+            </label>
 
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={decomposeOn}
-            onChange={(event) => setDecompose(userId, event.target.checked)}
-            className="accent-black"
-          />
-          <span>Break my query into subqueries</span>
-        </label>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="submit"
-            disabled={trimmed === "" || busy || checked.filters === null}
-            className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
-          >
-            {busy ? "Searching…" : "Search"}
-          </button>
-          <button
-            type="button"
-            onClick={() => setFiltersOpen((open) => !open)}
-            aria-expanded={filtersOpen}
-            className="border border-black bg-white px-4 py-1"
-          >
-            {filtersOpen ? "Hide filters" : "Filters"}
-            {filterCount !== null && filterCount > 0 && ` (${filterCount} on)`}
-            {checked.filters === null && " (check values)"}
-          </button>
-        </div>
-
-        {account === null && <p className="text-sm">Loading your sources…</p>}
-
-        {enabled.length > 0 && (
-          <p className="text-sm">
-            Your search text is sent to: {listNames(enabled)}.
-            {relatedActive && (
-              <>
-                {" "}
-                With subqueries on, up to three related queries written by a
-                model on this computer are also sent to{" "}
-                {listNames(relatedEnabled)}.
-              </>
+            {options.length > 0 && (
+              <ul
+                id="scholix-suggestions"
+                role="listbox"
+                className="absolute top-full right-0 left-0 z-20 mt-1 flex flex-col overflow-hidden rounded-lg border border-line bg-card py-1 shadow-sm"
+              >
+                {options.map((option, index) => (
+                  <li key={option} role="presentation">
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={index === highlighted}
+                      // The input's blur would fire first and close the list.
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => chooseSuggestion(option)}
+                      className={`w-full cursor-pointer px-3 py-2 text-left text-ink ${
+                        index === highlighted ? "bg-tint/50" : "hover:bg-page"
+                      }`}
+                    >
+                      {option}
+                    </button>
+                  </li>
+                ))}
+              </ul>
             )}
-          </p>
-        )}
+          </div>
 
-        {modelState !== null && (
-          <p className="text-sm">
-            Query model:{" "}
-            {modelState.state === "ready"
-              ? "ready"
-              : modelState.state === "unavailable"
-                ? "not available, so searches use your original query only"
-                : modelState.state}
-            {modelState.load_seconds !== null &&
-              ` · first load took ${modelState.load_seconds.toFixed(1)}s`}
-          </p>
-        )}
-      </form>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={trimmed === "" || busy || checked.filters === null}
+            >
+              {busy ? "Searching…" : "Search"}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setFiltersOpen((open) => !open)}
+              aria-expanded={filtersOpen}
+            >
+              {filtersOpen ? "Hide filters" : "Filters"}
+              {filterCount !== null && filterCount > 0 && (
+                <span className="rounded-full bg-tint px-2 py-0.5 text-[13px] text-ink">
+                  {filterCount} on
+                </span>
+              )}
+              {checked.filters === null && " (check values)"}
+            </Button>
+          </div>
+
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={decomposeOn}
+              onChange={(event) => setDecompose(userId, event.target.checked)}
+              className={checkboxClass}
+            />
+            <span>Break my query into subqueries</span>
+          </label>
+
+          {account === null && <p className={hintClass}>Loading your sources…</p>}
+
+          {enabled.length > 0 && (
+            <p className={hintClass}>
+              Your search text is sent to: {listNames(enabled)}.
+              {relatedActive && (
+                <>
+                  {" "}
+                  With subqueries on, up to three related queries written by a
+                  model on this computer are also sent to{" "}
+                  {listNames(relatedEnabled)}.
+                </>
+              )}
+            </p>
+          )}
+
+          {modelState !== null && (
+            <p className={hintClass}>
+              Query model:{" "}
+              {modelState.state === "ready"
+                ? "ready"
+                : modelState.state === "unavailable"
+                  ? "not available, so searches use your original query only"
+                  : modelState.state}
+              {modelState.load_seconds !== null &&
+                ` · first load took ${modelState.load_seconds.toFixed(1)}s`}
+            </p>
+          )}
+        </form>
+      </Card>
 
       {/* What pressing Search did, right where the button is: the agreement
           box, the searching message and any error. Putting these above the
@@ -1377,9 +1341,9 @@ export default function SearchPanel({
           tabIndex={-1}
           role="group"
           aria-labelledby="scholix-agreement-heading"
-          className="flex flex-col gap-3 border border-black p-3"
+          className="flex flex-col gap-3 rounded-lg bg-tint p-4 text-ink"
         >
-          <h2 id="scholix-agreement-heading" className="font-medium">
+          <h2 id="scholix-agreement-heading" className="font-semibold">
             Before your first search
           </h2>
           <p>
@@ -1396,29 +1360,19 @@ export default function SearchPanel({
             </p>
           )}
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={agree}
-              className="border border-black bg-black px-4 py-1 text-white"
-            >
+            <Button type="button" variant="primary" onClick={agree}>
               Agree and search
-            </button>
-            <button
-              type="button"
-              onClick={cancel}
-              className="border border-black bg-white px-4 py-1"
-            >
+            </Button>
+            <Button type="button" variant="secondary" onClick={cancel}>
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
-      {busy && <p>Searching…</p>}
+      {busy && <p className="text-muted">Searching…</p>}
 
-      {searchError !== null && (
-        <p className="border border-black p-3">{searchError}</p>
-      )}
+      {searchError !== null && <Notice tone="danger" message={searchError} />}
 
       {filtersOpen && (
         <div className="flex flex-col gap-4">
@@ -1439,82 +1393,93 @@ export default function SearchPanel({
       )}
 
       {account?.kind === "error" && (
-        <p className="border border-black p-3">{account.message}</p>
+        <Notice tone="danger" message={account.message} />
       )}
 
       {noSources && (
-        <p className="border border-black p-3">
-          No sources are switched on, so nothing can be searched. Turn at least
-          one on in{" "}
-          <Link href="/preferences" className="underline">
-            Preferences
-          </Link>
-          .
-        </p>
+        <Notice
+          tone="warning"
+          message={
+            <p>
+              No sources are switched on, so nothing can be searched. Turn at
+              least one on in{" "}
+              <Link href="/preferences" className="text-primary underline">
+                Preferences
+              </Link>
+              .
+            </p>
+          }
+        />
       )}
 
       {/* Where a saved paper goes. Loading this can fail without stopping
           a search: only the Save buttons depend on it. */}
-      {projectsError !== null && (
-        <div className="flex flex-col gap-2 border border-black p-3">
-          <p>{projectsError}</p>
-          <p className="text-sm">
-            Searching still works; saving needs your project list.
-          </p>
-          <div>
-            <button
-              type="button"
-              onClick={() => {
-                setProjectsError(null);
-                setProjects(null);
-                setProjectReloads((count) => count + 1);
-              }}
-              className="border border-black bg-white px-4 py-1"
-            >
+      {projectsStatus === "error" && (
+        <Notice
+          tone="danger"
+          message={
+            <>
+              <p>{projectsError}</p>
+              <p className="text-sm">
+                Searching still works; saving needs your project list.
+              </p>
+            </>
+          }
+          action={
+            <Button type="button" variant="secondary" onClick={reloadProjects}>
               Retry
-            </button>
-          </div>
-        </div>
+            </Button>
+          }
+        />
       )}
 
-      {projectsError === null && projects !== null && projects.length === 0 && (
-        <p className="border border-black p-3">
-          Create a project in the{" "}
-          <Link href="/" className="underline">
-            Library
-          </Link>{" "}
-          to save papers.
-        </p>
-      )}
-
-      {projectsError === null && projects !== null && projects.length > 0 && (
-        <label className="flex flex-wrap items-center gap-2">
-          <span className="font-medium">Save to</span>
-          <select
-            value={chosenProject ?? ""}
-            onChange={(event) => chooseProject(event.target.value)}
-            className="border border-black bg-white px-2 py-1"
-          >
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-          </select>
-        </label>
+      {projectsStatus === "ready" && projects.length === 0 && (
+        <Notice
+          tone="info"
+          message={
+            <p>
+              Create a project in the{" "}
+              <Link href="/" className="text-primary underline">
+                Library
+              </Link>{" "}
+              to save papers.
+            </p>
+          }
+        />
       )}
 
       {reply !== null && phase.kind !== "searching" && (
         <div className="flex flex-col gap-4">
           {/* Names the search these results came from, so results left over
               from an earlier search are never mistaken for new ones. */}
-          {lastQuery !== null && (
-            <p className="font-medium">Results for: {lastQuery}</p>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {lastQuery !== null && (
+              <p className="min-w-0 text-[17px] font-semibold break-words text-ink">
+                Results for: {lastQuery}
+              </p>
+            )}
+
+            {projectsStatus === "ready" && projects.length > 0 && (
+              <label className="flex max-w-full flex-wrap items-center gap-2">
+                <span className={labelClass}>Save to</span>
+                <select
+                  value={activeId ?? ""}
+                  onChange={(event) => setActive(event.target.value)}
+                  className={`${selectClass} w-auto! max-w-full`}
+                >
+                  {projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
 
           {/* What the model added, or why it added nothing. */}
           {reply.decomposition.status === "used" && (
-            <p className="text-sm">
+            <p className={hintClass}>
               Also searched: {reply.decomposition.subqueries.join("; ")} — sent
               to {listNames(reply.decomposition.sent_to)}, took{" "}
               {reply.decomposition.seconds.toFixed(1)}s.
@@ -1522,7 +1487,7 @@ export default function SearchPanel({
           )}
           {/* The model answered, but nothing it offered was usable. */}
           {reply.decomposition.reason === "no_subqueries" && (
-            <p className="text-sm">
+            <p className={hintClass}>
               Reduced mode. No related queries were added, so only your
               original query was searched.
             </p>
@@ -1530,7 +1495,7 @@ export default function SearchPanel({
 
           {reply.decomposition.status === "reduced" &&
             reply.decomposition.reason !== "no_subqueries" && (
-              <p className="text-sm">
+              <p className={hintClass}>
                 Reduced mode: searched your original query only, because{" "}
                 {REASON_WORDS[reply.decomposition.reason ?? ""] ??
                   "the query model could not help"}
@@ -1541,17 +1506,22 @@ export default function SearchPanel({
           <SourceStatusList sources={reply.sources} />
 
           {reply.partial && (
-            <div className="flex flex-col gap-2 border border-black p-3">
-              <p>
-                These sources could not answer:{" "}
-                {listNames(failed.map((entry) => entry.source))}.
-                {/* With nothing to show, pointing at results below would be
-                    wrong, so that sentence is left out. */}
-                {!noResults && " Results from the other sources are shown below."}
-              </p>
-              <div>
-                <button
+            <Notice
+              tone="danger"
+              message={
+                <p>
+                  These sources could not answer:{" "}
+                  {listNames(failed.map((entry) => entry.source))}.
+                  {/* With nothing to show, pointing at results below would be
+                      wrong, so that sentence is left out. */}
+                  {!noResults &&
+                    " Results from the other sources are shown below."}
+                </p>
+              }
+              action={
+                <Button
                   type="button"
+                  variant="secondary"
                   onClick={() => {
                     if (lastQuery === null || busy) return;
                     if (checked.filters === null) return;
@@ -1560,17 +1530,16 @@ export default function SearchPanel({
                     void begin(lastQuery, checked.filters);
                   }}
                   disabled={lastQuery === null || busy}
-                  className="border border-black bg-white px-4 py-1 disabled:text-black"
                 >
                   Retry
-                </button>
-              </div>
-            </div>
+                </Button>
+              }
+            />
           )}
 
           <HiddenSummary hidden={reply.hidden} />
 
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col items-start gap-2">
             <p>
               {reply.results.length}{" "}
               {reply.results.length === 1 ? "paper" : "papers"}
@@ -1578,48 +1547,58 @@ export default function SearchPanel({
 
             {/* Nothing is reordered until the reader asks for it. */}
             {rankState.state === "working" && (
-              <p className="text-sm">
+              <p className={hintClass}>
                 Preparing relevance order: {rankState.done} of{" "}
                 {rankState.total}
               </p>
             )}
 
             {rankState.state === "ready" && (
-              <div>
+              <div className="flex flex-wrap gap-1 rounded-lg bg-tint/50 p-1">
                 <button
                   type="button"
-                  onClick={() =>
-                    setSortedFor(sorted ? null : rankSignature)
-                  }
-                  className="border border-black bg-white px-4 py-1"
+                  aria-pressed={sorted}
+                  onClick={() => setSortedFor(rankSignature)}
+                  className={sortClass(sorted)}
                 >
-                  {sorted ? "Original order" : "Sort by relevance"}
+                  Sort by relevance
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!sorted}
+                  onClick={() => setSortedFor(null)}
+                  className={sortClass(!sorted)}
+                >
+                  Original order
                 </button>
               </div>
             )}
 
             {rankState.state === "unavailable" && (
-              <div className="flex flex-col gap-2 border border-black p-3">
-                <p>{rankState.message}</p>
-                <div>
-                  <button
+              <Notice
+                tone="danger"
+                message={rankState.message}
+                action={
+                  <Button
                     type="button"
+                    variant="secondary"
                     onClick={() => setRankReloads((count) => count + 1)}
-                    className="border border-black bg-white px-4 py-1"
                   >
                     Retry
-                  </button>
-                </div>
-              </div>
+                  </Button>
+                }
+              />
             )}
 
-            <p className="text-sm">
+            <p className={hintClass}>
               {sorted ? RELEVANCE_NOTE : SOURCE_ORDER_NOTE}
             </p>
           </div>
 
           {noResults ? (
-            <p className="border border-black p-3">{emptyText()}</p>
+            <Card className="p-5">
+              <p>{emptyText()}</p>
+            </Card>
           ) : (
             <ResultList
               results={shownResults}

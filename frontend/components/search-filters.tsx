@@ -1,5 +1,14 @@
 "use client";
 
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  checkboxClass,
+  hintClass,
+  inputClass,
+  labelClass,
+  selectClass,
+} from "@/components/ui/field";
 import { SOURCES } from "@/components/preferences-form";
 
 /** What the server accepts. Only the values that are set are sent. */
@@ -265,89 +274,89 @@ export default function SearchFilters({
   }
 
   return (
-    <div className="flex flex-col gap-4 border border-black p-3">
-      <div className="flex flex-wrap gap-4">
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Year from</span>
+    <Card className="grid grid-cols-1 gap-x-6 gap-y-4 p-5 md:grid-cols-2">
+      <div className="contents">
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Year from</span>
           <input
             type="text"
             inputMode="numeric"
             value={draft.yearFrom}
             maxLength={4}
             onChange={(event) => set("yearFrom", event.target.value)}
-            className="w-24 border border-black bg-white px-2 py-1"
+            className={inputClass}
           />
         </label>
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Year to</span>
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Year to</span>
           <input
             type="text"
             inputMode="numeric"
             value={draft.yearTo}
             maxLength={4}
             onChange={(event) => set("yearTo", event.target.value)}
-            className="w-24 border border-black bg-white px-2 py-1"
+            className={inputClass}
           />
         </label>
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Minimum citations</span>
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Minimum citations</span>
           <input
             type="text"
             inputMode="numeric"
             value={draft.minCitations}
             maxLength={7}
             onChange={(event) => set("minCitations", event.target.value)}
-            className="w-32 border border-black bg-white px-2 py-1"
+            className={inputClass}
           />
         </label>
       </div>
 
-      <fieldset className="flex flex-col gap-1">
-        <legend className="font-medium">Paper type</legend>
+      <fieldset className="flex min-w-0 flex-col gap-1.5 md:col-span-2">
+        <legend className={`mb-1.5 ${labelClass}`}>Paper type</legend>
         <div className="flex flex-wrap gap-x-4 gap-y-1">
           {KINDS.map(([value, label]) => (
-            <label key={value} className="flex items-center gap-2">
+            <label key={value} className="flex min-h-8 items-center gap-2">
               <input
                 type="checkbox"
                 checked={draft.types.includes(value)}
                 onChange={() => toggleIn("types", value)}
-                className="accent-black"
+                className={checkboxClass}
               />
               <span>{label}</span>
             </label>
           ))}
         </div>
-        <span className="text-sm">None ticked means any type.</span>
+        <span className={hintClass}>None ticked means any type.</span>
       </fieldset>
 
-      <fieldset className="flex flex-col gap-1">
-        <legend className="font-medium">Sources</legend>
+      <fieldset className="flex min-w-0 flex-col gap-1.5 md:col-span-2">
+        <legend className={`mb-1.5 ${labelClass}`}>Sources</legend>
         <div className="flex flex-wrap gap-x-4 gap-y-1">
           {enabled.map((value) => (
-            <label key={value} className="flex items-center gap-2">
+            <label key={value} className="flex min-h-8 items-center gap-2">
               <input
                 type="checkbox"
                 checked={draft.sources.includes(value)}
                 onChange={() => toggleIn("sources", value)}
-                className="accent-black"
+                className={checkboxClass}
               />
               <span>{filterSourceLabel(value)}</span>
             </label>
           ))}
         </div>
-        <span className="text-sm">
+        <span className={hintClass}>
           Only sources switched on in Preferences can be searched. All ticked
           searches them all.
         </span>
       </fieldset>
 
-      <div className="flex flex-wrap gap-4">
+      <div className="flex flex-wrap gap-4 md:col-span-2">
         <label className="flex items-center gap-2">
           <input
             type="checkbox"
             checked={draft.openAccess}
             onChange={(event) => set("openAccess", event.target.checked)}
-            className="accent-black"
+            className={checkboxClass}
           />
           <span>Open access only</span>
         </label>
@@ -356,19 +365,19 @@ export default function SearchFilters({
             type="checkbox"
             checked={draft.hasPdf}
             onChange={(event) => set("hasPdf", event.target.checked)}
-            className="accent-black"
+            className={checkboxClass}
           />
           <span>Has a PDF link</span>
         </label>
       </div>
 
-      <div className="flex flex-wrap gap-4">
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Field of study</span>
+      <div className="contents">
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Field of study</span>
           <select
             value={draft.field}
             onChange={(event) => set("field", event.target.value)}
-            className="border border-black bg-white px-2 py-1"
+            className={selectClass}
           >
             <option value="">Any field</option>
             {FIELDS.map(([value, label]) => (
@@ -379,12 +388,12 @@ export default function SearchFilters({
           </select>
         </label>
 
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Language</span>
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Language</span>
           <select
             value={draft.language}
             onChange={(event) => set("language", event.target.value)}
-            className="border border-black bg-white px-2 py-1"
+            className={selectClass}
           >
             <option value="">Any language</option>
             {LANGUAGES.map(([value, label]) => (
@@ -395,35 +404,31 @@ export default function SearchFilters({
           </select>
         </label>
 
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Venue contains</span>
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Venue contains</span>
           <input
             type="text"
             value={draft.venue}
             maxLength={VENUE_MAX}
             onChange={(event) => set("venue", event.target.value)}
-            className="border border-black bg-white px-2 py-1"
+            className={inputClass}
           />
         </label>
       </div>
 
       {problems.length > 0 && (
-        <ul className="border border-black p-3">
+        <ul className="text-sm text-danger-text md:col-span-2">
           {problems.map((problem) => (
             <li key={problem}>{problem}</li>
           ))}
         </ul>
       )}
 
-      <div>
-        <button
-          type="button"
-          onClick={onClear}
-          className="border border-black bg-white px-4 py-1"
-        >
+      <div className="md:col-span-2">
+        <Button type="button" variant="secondary" onClick={onClear}>
           Clear filters
-        </button>
+        </Button>
       </div>
-    </div>
+    </Card>
   );
 }

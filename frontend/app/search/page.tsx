@@ -2,6 +2,8 @@
 
 import { useAuth } from "@clerk/nextjs";
 import SearchPanel from "@/components/search-panel";
+import { Page } from "@/components/ui/page";
+import { PageHeader } from "@/components/ui/page-header";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
@@ -10,42 +12,43 @@ export default function SearchPage() {
 
   if (!isLoaded) {
     return (
-      <div className="p-6">
+      <Page>
         <p>Loading…</p>
-      </div>
+      </Page>
     );
   }
 
   if (!isSignedIn || !userId) {
     return (
-      <div className="p-6">
+      <Page>
         <p>Sign in to continue.</p>
-      </div>
+      </Page>
     );
   }
 
   return (
-    <div className="p-6">
-      <h1 className="mb-6 text-2xl font-medium">Search</h1>
+    <Page>
+      <PageHeader
+        title="Search"
+        description="Find papers across your enabled sources and save them to the current project."
+      />
 
-      <div className="max-w-3xl">
-        {/* Keyed by user, so one user never sees another's results. */}
-        <SearchPanel
-          key={userId}
-          apiBase={API}
-          userId={userId}
-          sessionId={sessionId ?? null}
-        />
-      </div>
+      {/* Keyed by user, so one user never sees another's results. */}
+      <SearchPanel
+        key={userId}
+        apiBase={API}
+        userId={userId}
+        sessionId={sessionId ?? null}
+      />
 
-      <footer className="mt-10 max-w-3xl border-t border-black pt-4 text-sm">
+      <footer className="border-t border-line pt-4 text-sm text-muted">
         <p>
           Data sources:{" "}
           <a
             href="https://www.semanticscholar.org/?utm_source=api"
             target="_blank"
             rel="noopener noreferrer"
-            className="underline"
+            className="text-primary underline"
           >
             Semantic Scholar
           </a>
@@ -53,6 +56,6 @@ export default function SearchPage() {
         </p>
         <p>Thank you to arXiv for use of its open access interoperability.</p>
       </footer>
-    </div>
+    </Page>
   );
 }

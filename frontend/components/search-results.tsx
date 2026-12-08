@@ -8,6 +8,10 @@ import {
   KIND_LABELS,
   LANGUAGE_LABELS,
 } from "@/components/search-filters";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Notice } from "@/components/ui/notice";
+import { StatusBadge } from "@/components/ui/status-badge";
 
 export type SourceStatus = {
   source: string;
@@ -137,9 +141,11 @@ export function safeUrl(value: string | null | undefined): string | null {
 
 function Outside({
   href,
+  className = "text-primary underline",
   children,
 }: {
   href: string;
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -147,7 +153,7 @@ function Outside({
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="underline"
+      className={className}
     >
       {children}
     </a>
@@ -276,18 +282,18 @@ function Abstract({ text }: { text: string | null }) {
   const [open, setOpen] = useState(false);
 
   if (text === null || text.trim() === "") {
-    return <p className="text-sm">No abstract available</p>;
+    return <p className="text-muted">No abstract available</p>;
   }
 
   const long = text.length > ABSTRACT_LIMIT;
   return (
-    <div className="text-sm">
-      <p>{open || !long ? text : shorten(text)}</p>
+    <div className="text-base">
+      <p className="break-words">{open || !long ? text : shorten(text)}</p>
       {long && (
         <button
           type="button"
           onClick={() => setOpen((current) => !current)}
-          className="mt-1 underline"
+          className="mt-1 cursor-pointer text-sm text-primary underline"
         >
           {open ? "Show less" : "Show more"}
         </button>
@@ -298,15 +304,16 @@ function Abstract({ text }: { text: string | null }) {
 
 export function SourceStatusList({ sources }: { sources: SourceStatus[] }) {
   return (
-    <ul className="flex flex-col gap-1 border-t border-black pt-3">
+    <ul className="flex flex-wrap gap-2">
       {sources.map((entry) => {
         const applied = filteredAtSourceLine(entry);
         return (
-          <li key={entry.source} className="text-sm">
-            <span className="font-medium">{sourceLabel(entry.source)}</span>
-            {": "}
-            {statusDetail(entry)}
-            {applied !== null && ` — ${applied}`}
+          <li key={entry.source}>
+            <StatusBadge tone={entry.status === "ok" ? "success" : "danger"}>
+              {`${sourceLabel(entry.source)}: ${statusDetail(entry)}${
+                applied !== null ? ` — ${applied}` : ""
+              }`}
+            </StatusBadge>
           </li>
         );
       })}
@@ -320,8 +327,8 @@ export function HiddenSummary({ hidden }: { hidden: HiddenReport }) {
   // When every paper was hidden, the empty-results box says so. Saying it
   // here as well would repeat the same sentence twice on one screen.
   return (
-    <div className="flex flex-col gap-1 border border-black p-3">
-      <p className="font-medium">Hidden by filters: {hidden.total}</p>
+    <Card className="flex flex-col gap-1 p-5">
+      <p className="font-medium text-ink">Hidden by filters: {hidden.total}</p>
       {hidden.reasons.length > 0 && (
         <ul className="text-sm">
           {hidden.reasons.map((reason) => (
@@ -329,8 +336,8 @@ export function HiddenSummary({ hidden }: { hidden: HiddenReport }) {
           ))}
         </ul>
       )}
-      <p className="text-sm">{HIDDEN_NOTE}</p>
-    </div>
+      <p className="text-sm text-muted">{HIDDEN_NOTE}</p>
+    </Card>
   );
 }
 
@@ -348,19 +355,32 @@ function SaveButton({
 
   return (
     <div className="mt-2 flex flex-wrap items-center gap-3">
-      <button
-        // Never a submit button: saving must not start a search.
-        type="button"
-        onClick={() => save.onSave(paper)}
-        disabled={busy || done}
-        className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
-      >
-        {busy ? "Saving…" : done ? "Saved" : "Save"}
-      </button>
+      {done ? (
+        <StatusBadge tone="success">Saved</StatusBadge>
+      ) : (
+        <Button
+          // Never a submit button: saving must not start a search.
+          type="button"
+          variant="primary"
+          size="sm"
+          onClick={() => save.onSave(paper)}
+          disabled={busy}
+        >
+          {busy ? "Saving…" : "Save"}
+        </Button>
+      )}
       {/* After a failure the button reads "Save" again, so it can be tried
           once more. */}
-      {problem !== null && <span className="text-sm">{problem}</span>}
+      {problem !== null && <Notice tone="danger" message={problem} />}
     </div>
+  );
+}
+
+function Chip({ children }: { children: React.ReactNode }) {
+  return (
+    <li className="rounded-full border border-line-strong px-2.5 py-0.5 text-[13px] text-muted">
+      {children}
+    </li>
   );
 }
 
@@ -377,63 +397,70 @@ function ResultCard({
   const pdf = safeUrl(paper.pdf_url);
 
   return (
-    <li className="border border-black p-3">
-      {relevance !== undefined && (
-        <p className="text-sm font-medium">
-          Relevance rank {relevance.rank}
-          {/* Said plainly, because a paper with no abstract was placed on
-              less evidence than the others. */}
-          {relevance.missingAbstract && " · Ranked without abstract"}
+    <li>
+      <Card className="flex flex-col gap-2 p-5">
+        <h3 className="text-[17px] font-semibold break-words text-ink">
+          {link ? (
+            <Outside href={link} className="hover:underline">
+              {paper.title}
+            </Outside>
+          ) : (
+            paper.title
+          )}
+        </h3>
+
+        <p className="text-sm text-muted">{authorLine(paper.authors)}</p>
+
+        <p className="text-sm text-muted">
+          {paper.year === null ? "Year unknown" : paper.year}
+          {" · "}
+          {paper.venue ?? "Venue unknown"}
         </p>
-      )}
 
-      <h3 className="font-medium">
-        {link ? <Outside href={link}>{paper.title}</Outside> : paper.title}
-      </h3>
+        <ul className="flex flex-wrap gap-2">
+          <Chip>{kindLine(paper.kinds)}</Chip>
+          <Chip>{fieldLine(paper.field_tags)}</Chip>
+          <Chip>{languageLine(paper.language)}</Chip>
+          <Chip>{accessLine(paper.open_access)}</Chip>
+        </ul>
 
-      <p className="text-sm">{authorLine(paper.authors)}</p>
+        <p className="text-sm">
+          {citationLine(paper)}
+          {" · "}
+          {pdf ? <Outside href={pdf}>PDF</Outside> : "PDF: unknown"}
+        </p>
 
-      <p className="text-sm">
-        {paper.year === null ? "Year unknown" : paper.year}
-        {" · "}
-        {paper.venue ?? "Venue unknown"}
-      </p>
-
-      <p className="text-sm">
-        {kindLine(paper.kinds)}
-        {" · "}
-        {fieldLine(paper.field_tags)}
-        {" · "}
-        {languageLine(paper.language)}
-      </p>
-
-      <p className="text-sm">
-        {citationLine(paper)}
-        {" · "}
-        {accessLine(paper.open_access)}
-        {" · "}
-        {pdf ? <Outside href={pdf}>PDF</Outside> : "PDF: unknown"}
-      </p>
-
-      <p className="text-sm">
-        Found in:{" "}
-        {foundInLinks(paper.sources).map((entry, index) => (
-          <span key={entry.key}>
-            {index > 0 && ", "}
-            {entry.href ? (
-              <Outside href={entry.href}>{entry.name}</Outside>
-            ) : (
-              entry.name
-            )}
-          </span>
-        ))}
-      </p>
-
-      <div className="mt-2">
         <Abstract text={paper.abstract} />
-      </div>
 
-      {save !== undefined && <SaveButton paper={paper} save={save} />}
+        <p className="text-sm">
+          Found in:{" "}
+          {foundInLinks(paper.sources).map((entry, index) => (
+            <span key={entry.key}>
+              {index > 0 && ", "}
+              {entry.href ? (
+                <Outside href={entry.href}>{entry.name}</Outside>
+              ) : (
+                entry.name
+              )}
+            </span>
+          ))}
+        </p>
+
+        {relevance !== undefined && (
+          <div className="flex flex-wrap gap-2">
+            <StatusBadge tone="info">
+              {`Relevance rank ${relevance.rank}`}
+            </StatusBadge>
+            {/* Said plainly, because a paper with no abstract was placed on
+                less evidence than the others. */}
+            {relevance.missingAbstract && (
+              <StatusBadge tone="neutral">Ranked without abstract</StatusBadge>
+            )}
+          </div>
+        )}
+
+        {save !== undefined && <SaveButton paper={paper} save={save} />}
+      </Card>
     </li>
   );
 }
@@ -448,7 +475,7 @@ export function ResultList({
   relevance?: Map<string, RelevanceInfo>;
 }) {
   return (
-    <ul className="flex flex-col gap-3">
+    <ul className="flex flex-col gap-4">
       {results.map((paper) => (
         <ResultCard
           key={paper.id}

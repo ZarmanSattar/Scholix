@@ -7,6 +7,15 @@ import {
   countFilters,
   filterSourceLabel,
 } from "@/components/search-filters";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  hintClass,
+  inputClass,
+  labelClass,
+  selectClass,
+} from "@/components/ui/field";
+import { Notice } from "@/components/ui/notice";
 
 const MAX_NAME = 60;
 
@@ -327,26 +336,26 @@ export default function FilterPresets({
   const pending = rows.find((row) => row.id === confirming);
 
   return (
-    <div className="flex flex-col gap-3 border border-black p-3">
-      <h3 className="font-medium">Saved filter presets</h3>
+    <Card className="flex flex-col gap-4 p-5">
+      <h3 className="font-semibold text-ink">Saved filter presets</h3>
 
-      {presets === null && <p className="text-sm">Loading your presets…</p>}
+      {presets === null && <p className={hintClass}>Loading your presets…</p>}
 
       {presets !== null && rows.length === 0 && (
-        <p className="text-sm">No presets saved yet.</p>
+        <p className={hintClass}>No presets saved yet.</p>
       )}
 
       {rows.length > 0 && (
         <div className="flex flex-wrap items-end gap-3">
-          <label className="flex flex-col gap-1">
-            <span className="font-medium">Preset</span>
+          <label className="flex flex-col gap-1.5">
+            <span className={labelClass}>Preset</span>
             <select
               value={chosen}
               onChange={(event) => {
                 setChosen(event.target.value);
                 setConfirming(null);
               }}
-              className="border border-black bg-white px-2 py-1"
+              className={selectClass}
             >
               <option value="">Choose a preset</option>
               {rows.map((row) => (
@@ -356,76 +365,84 @@ export default function FilterPresets({
               ))}
             </select>
           </label>
-          <button
+          <Button
             type="button"
+            variant="primary"
             onClick={apply}
             disabled={working || chosen === ""}
-            className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
           >
             Apply
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="ghost"
             onClick={() => setConfirming(chosen === "" ? null : chosen)}
             disabled={working || chosen === ""}
-            className="border border-black bg-white px-4 py-1 disabled:text-black"
           >
             Delete
-          </button>
+          </Button>
         </div>
       )}
 
       {pending !== undefined && (
-        <div className="flex flex-col gap-2 border border-black p-3">
-          <p>Delete the preset &quot;{pending.name}&quot;? This cannot be undone.</p>
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => void remove(pending.id)}
-              disabled={working}
-              className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
-            >
-              Yes, delete it
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirming(null)}
-              className="border border-black bg-white px-4 py-1"
-            >
-              Keep it
-            </button>
-          </div>
-        </div>
+        <Notice
+          tone="warning"
+          message={
+            <p>Delete the preset &quot;{pending.name}&quot;? This cannot be undone.</p>
+          }
+          action={
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="button"
+                variant="danger"
+                onClick={() => void remove(pending.id)}
+                disabled={working}
+              >
+                Yes, delete it
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setConfirming(null)}
+              >
+                Keep it
+              </Button>
+            </div>
+          }
+        />
       )}
 
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1">
-          <span className="font-medium">Preset name</span>
+        <label className="flex flex-col gap-1.5">
+          <span className={labelClass}>Preset name</span>
           <input
             type="text"
             value={name}
             maxLength={MAX_NAME}
             onChange={(event) => setName(event.target.value)}
-            className="border border-black bg-white px-2 py-1"
+            className={inputClass}
           />
         </label>
-        <button
+        <Button
           type="button"
+          variant="secondary"
           onClick={() => void save()}
           disabled={working}
-          className="border border-black bg-black px-4 py-1 text-white disabled:bg-white disabled:text-black"
         >
           Save current filters
-        </button>
+        </Button>
       </div>
 
-      <p className="text-sm">
+      <p className={hintClass}>
         A preset remembers filter choices only, never your search text.
       </p>
 
       {status !== null && (
-        <p className="border border-black p-3">{status.text}</p>
+        <Notice
+          tone={status.kind === "error" ? "danger" : "info"}
+          message={status.text}
+        />
       )}
-    </div>
+    </Card>
   );
 }
