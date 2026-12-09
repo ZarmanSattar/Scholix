@@ -49,6 +49,7 @@ from app.search.text import (
     split_identifiers,
     title_key,
 )
+from app.summarize.states import summary_states
 
 router = APIRouter(prefix="/api/v1/projects", tags=["papers"])
 
@@ -264,6 +265,13 @@ class SourceRefOut(BaseModel):
     citation_count: int | None = None
 
 
+class SummaryState(BaseModel):
+    """Whether a paper's summary at one level is still up to date."""
+
+    level: str
+    current: bool
+
+
 class SavedPaperOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -294,6 +302,8 @@ class SavedPaperOut(BaseModel):
     has_pdf: bool = False
     pages: int | None = None
     latest_job_state: str | None = None
+    # One entry per summary level the paper has, in level order.
+    summaries: list[SummaryState] = []
 
 
 class PassageOut(BaseModel):
@@ -454,7 +464,7 @@ def _own_paper(
 
 
 def _decorate(db: Session, rows: list[SavedPaper]) -> list[SavedPaperOut]:
-    """Add the file and job details, read for the whole list at once."""
+    """Add the file, job and summary details, read for the whole list."""
     if not rows:
         return []
 
@@ -477,12 +487,18 @@ def _decorate(db: Session, rows: list[SavedPaper]) -> list[SavedPaperOut]:
     ).all():
         states.setdefault(paper_id, state)
 
+    summaries = summary_states(db, rows)
+
     out: list[SavedPaperOut] = []
     for row in rows:
         entry = SavedPaperOut.model_validate(row)
         entry.pages = files.get(row.id)
         entry.has_pdf = row.id in files
         entry.latest_job_state = states.get(row.id)
+        entry.summaries = [
+            SummaryState(level=level, current=current)
+            for level, current in summaries.get(row.id, [])
+        ]
         out.append(entry)
     return out
 

@@ -28,6 +28,7 @@ from app.summarize import (
     summarizer,
     validator,
 )
+from app.summarize.states import outdated as _outdated
 
 router = APIRouter(prefix="/api/v1/projects", tags=["summaries"])
 
@@ -158,28 +159,6 @@ def _as_out(
             for anchor in entry.source_anchors
         ]
     return entries
-
-
-def _outdated(
-    row: Summary, now: summarizer.Identity | None, provider_model: str
-) -> list[str]:
-    """Why this stored summary is not the one a new request would use."""
-    reasons: list[str] = []
-    if (
-        now is None
-        or row.mode != now.mode
-        or row.paper_hash != now.paper_hash
-    ):
-        # Written from another PDF, or from the abstract before there was
-        # one. Which parser read it says nothing more.
-        reasons.append("paper")
-    elif row.parser_version != now.parser_version:
-        reasons.append("parser")
-    if row.prompt_version != prompts.PROMPT_VERSION:
-        reasons.append("prompt")
-    if row.provider_model != provider_model:
-        reasons.append("model")
-    return reasons
 
 
 @router.get(

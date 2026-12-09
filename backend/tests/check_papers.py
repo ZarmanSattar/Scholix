@@ -224,7 +224,7 @@ def make_encrypted_pdf() -> bytes:
 from alembic import command
 from alembic.config import Config
 from pydantic import SecretStr
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.engine import make_url
 
 from app.core.config import settings
@@ -876,6 +876,125 @@ def run():
               and not any(
                   isinstance(value, str) and ("http" in value or "://" in value)
                   for value in body.values()))
+
+        # ---- summary status on each Library row
+        from datetime import datetime, timedelta, timezone
+
+        from app.api import summaries as summaries_api
+        from app.db.models import Summary
+        from app.summarize import prompts as prompts_mod
+        from app.summarize import provider as provider_mod
+        from app.summarize import states as states_mod
+        from app.summarize import summarizer as summarizer_mod
+
+        def row_of(paper_id):
+            return next(
+                entry for entry in listing(mine.id) if entry.id == paper_id)
+
+        def chips(paper_id):
+            return [(s.level, s.current) for s in row_of(paper_id).summaries]
+
+        def summaries_of(paper_id):
+            return [
+                (entry.level, entry.current, entry.outdated,
+                 entry.summary_text)
+                for entry in with_db(
+                    summaries_api.list_summaries, clerk_user_id=A,
+                    project_id=mine.id, paper_id=paper_id)
+            ]
+
+        base_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+        def add_summary(paper_id, level, minutes, **changes):
+            with session.SessionLocal() as db:
+                now = summarizer_mod.current_identity(
+                    db, db.get(SavedPaper, paper_id))
+                both = provider_mod.provider_model()
+                name, _, model = both.partition(":")
+                values = dict(
+                    paper_id=paper_id, level=level, mode=now.mode,
+                    summary_text=f"{level} at {minutes}",
+                    provider=name, model=model, provider_model=both,
+                    prompt_version=prompts_mod.PROMPT_VERSION,
+                    parser_version=now.parser_version,
+                    paper_hash=now.paper_hash,
+                    created_at=base_time + timedelta(minutes=minutes))
+                values.update(changes)
+                db.add(Summary(**values))
+                db.commit()
+
+        check("list_summaries uses the shared out of date logic",
+              summaries_api._outdated is states_mod.outdated)
+
+        bare = save_paper(mine.id, "No Summaries Yet",
+                          abstract="Nothing has been summarized.")
+        check("a saved paper's reply carries no summary states",
+              papers_api.SavedPaperOut.model_validate(bare).summaries == [])
+        check("a paper with no summaries lists an empty list",
+              row_of(bare.id).summaries == [])
+
+        FakeGrobid.body = TEI.encode()
+        FakeGrobid.status = 200
+        FakeGrobid.delay = 0.0
+        FakeGrobid.before_reply = None
+        stated = save_paper(mine.id, "Summary State Paper")
+        upload(mine.id, stated.id, make_pdf(1, "Summary state"))
+        queue.run_once()
+        check("the summary state paper is parsed",
+              paper_status(stated.id) == "ready")
+
+        # Written out of level order on purpose.
+        add_summary(stated.id, "structured", 1)
+        add_summary(stated.id, "overview", 2)
+        add_summary(stated.id, "tldr", 3)
+        # A newer row that is out of date does not replace a current one.
+        add_summary(stated.id, "tldr", 10, prompt_version="sum-old")
+
+        check("current summaries list as current, in level order",
+              chips(stated.id) == [("tldr", True), ("overview", True),
+                                   ("structured", True)])
+        check("list_summaries picks the same rows as before",
+              summaries_of(stated.id) == [
+                  ("tldr", True, [], "tldr at 3"),
+                  ("overview", True, [], "overview at 2"),
+                  ("structured", True, [], "structured at 1")])
+        check("the row and list_summaries agree",
+              [(level, current) for level, current, _, _
+               in summaries_of(stated.id)] == chips(stated.id))
+        check("a paper with summaries does not affect one without",
+              row_of(bare.id).summaries == [])
+
+        real_prompt_version = prompts_mod.PROMPT_VERSION
+        prompts_mod.PROMPT_VERSION = "sum-next"
+        try:
+            check("a new prompt version lists every summary out of date",
+                  chips(stated.id) == [("tldr", False), ("overview", False),
+                                       ("structured", False)])
+            check("list_summaries still says why after a prompt change",
+                  summaries_of(stated.id) == [
+                      ("tldr", False, ["prompt"], "tldr at 10"),
+                      ("overview", False, ["prompt"], "overview at 2"),
+                      ("structured", False, ["prompt"], "structured at 1")])
+        finally:
+            prompts_mod.PROMPT_VERSION = real_prompt_version
+        check("restoring the prompt version makes them current again",
+              chips(stated.id) == [("tldr", True), ("overview", True),
+                                   ("structured", True)])
+
+        with session.SessionLocal() as db:
+            db.execute(
+                update(PaperFile)
+                .where(PaperFile.paper_id == stated.id)
+                .values(paper_hash="0" * 64))
+            db.commit()
+        check("a new PDF hash lists every summary out of date",
+              chips(stated.id) == [("tldr", False), ("overview", False),
+                                   ("structured", False)])
+        check("list_summaries still says why after a PDF change",
+              summaries_of(stated.id) == [
+                  ("tldr", False, ["paper", "prompt"], "tldr at 10"),
+                  ("overview", False, ["paper"], "overview at 2"),
+                  ("structured", False, ["paper"], "structured at 1")])
 
         # ---- removing a paper takes its file
         owner_id = with_db(get_me, clerk_user_id=A).id

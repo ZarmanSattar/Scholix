@@ -55,7 +55,40 @@ export type SavedPaper = {
   has_pdf?: boolean;
   pages?: number | null;
   latest_job_state?: string | null;
+  // One entry per summary level the paper has, in level order. Missing
+  // from an older server, which reads as "no summaries".
+  summaries?: { level: string; current: boolean }[];
 };
+
+// The same names the paper page uses for each summary level.
+const LEVEL_LABELS = new Map<string, string>([
+  ["tldr", "TLDR"],
+  ["overview", "Overview"],
+  ["structured", "Structured"],
+]);
+
+/** One plain chip per summary level, saying whether it is up to date. */
+function SummaryChips({
+  summaries,
+}: {
+  summaries: SavedPaper["summaries"];
+}) {
+  if (!summaries || summaries.length === 0) return null;
+  return (
+    <div className="mt-1 flex flex-wrap gap-2">
+      {summaries.map((entry) => (
+        <StatusBadge
+          key={entry.level}
+          tone={entry.current ? "success" : "warning"}
+        >
+          {`${LEVEL_LABELS.get(entry.level) ?? entry.level} · ${
+            entry.current ? "up to date" : "out of date"
+          }`}
+        </StatusBadge>
+      ))}
+    </div>
+  );
+}
 
 const STATUS_LABELS = new Map<string, string>([
   ["metadata_only", "Metadata only"],
@@ -608,6 +641,7 @@ export default function SavedPapers({
                             )}
                           </div>
                         )}
+                        <SummaryChips summaries={paper.summaries} />
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
