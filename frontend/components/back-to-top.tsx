@@ -55,7 +55,7 @@ export default function BackToTop({ onTop }: { onTop?: () => void }) {
       }}
       // Bottom right. Below md it sits just above the tab bar; from md up
       // it is raised clear of the Next.js dev badge.
-      className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 md:right-6 md:bottom-24 inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-line-strong bg-white text-ink shadow-sm hover:bg-page"
+      className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 md:right-6 md:bottom-24 inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-line-strong bg-card text-ink shadow-sm hover:bg-page"
     >
       <svg
         aria-hidden="true"

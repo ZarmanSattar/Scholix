@@ -8,6 +8,7 @@ import LandingPage from "@/components/landing/landing-page";
 import ProjectsProvider from "@/components/projects-provider";
 import SessionSwitch from "@/components/session-switch";
 import SideNav, { TabBar } from "@/components/side-nav";
+import ThemeToggle from "@/components/theme-toggle";
 
 /*
  * Clerk's UserButton renders nothing on the server but reads
@@ -39,7 +40,7 @@ function LogoMark() {
   return (
     <span
       aria-hidden="true"
-      className="flex size-[34px] shrink-0 items-center justify-center rounded-lg bg-accent text-lg font-bold text-ink"
+      className="flex size-[34px] shrink-0 items-center justify-center rounded-lg bg-accent text-lg font-bold text-sidebar"
     >
       S
     </span>
@@ -79,6 +80,11 @@ function SignedIn({ children }: { children: React.ReactNode }) {
             <div className="flex min-w-0 flex-1 max-md:[&>div]:static">
               <ProjectSwitcher />
             </div>
+            {/* Next to the account button on a phone only; from md up the
+                toggle sits in the sidebar. */}
+            <span className="flex md:hidden">
+              <ThemeToggle variant="bar" />
+            </span>
             <Suspense>
               <AfterHydration>
                 <UserButton />

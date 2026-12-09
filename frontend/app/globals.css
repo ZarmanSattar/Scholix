@@ -26,10 +26,82 @@
   --color-danger-bg: #fee2e2;
   --color-danger-text: #991b1b;
   --color-danger-dot: #dc2626;
+  /* A solid fill with white text on it (the danger button). The same as
+     danger-text in light; dark gives it its own value. */
+  --color-danger-solid: #991b1b;
 
   --color-neutral-bg: #eef0f2;
   --color-neutral-text: #374151;
   --color-neutral-dot: #6b7280;
+}
+
+/*
+ * Dark theme, for the signed-in app only.
+ *
+ * data-theme is set on <html> by the inline script in app/layout.tsx and
+ * by the theme toggle. The :not(:has(.landing-root)) part keeps every one
+ * of these values off the signed-out landing page, which stays light
+ * whatever the setting.
+ */
+:root[data-theme="dark"]:not(:has(.landing-root)) {
+  color-scheme: dark;
+
+  --color-sidebar: #0a1730;
+  --color-ink: #e8efff;
+  /* Dark enough for white text on it (5.3:1). */
+  --color-primary: #2f6db3;
+  --color-primary-hover: #285e9b;
+  --color-accent: #6aa6dd;
+  --color-tint: #12324a;
+  --color-page: #0b1220;
+  --color-card: #111a2e;
+  --color-line: #243049;
+  /* Input borders: at least 3:1 on card and page. */
+  --color-line-strong: #5f7196;
+  --color-body: #e5eaf2;
+  --color-muted: #a3b0c6;
+  --color-nav: #bde8f5;
+
+  --color-success-bg: #0f2e1d;
+  --color-success-text: #86efac;
+  --color-success-dot: #22c55e;
+
+  --color-warning-bg: #33230a;
+  --color-warning-text: #fcd34d;
+  --color-warning-dot: #f59e0b;
+
+  --color-danger-bg: #3a1414;
+  --color-danger-text: #fca5a5;
+  --color-danger-dot: #ef4444;
+  --color-danger-solid: #b91c1c;
+
+  --color-neutral-bg: #1e293b;
+  --color-neutral-text: #cbd5e1;
+  --color-neutral-dot: #94a3b8;
+
+  /* Link and label text. Primary is also a fill with white text on it,
+     and no one blue is both dark enough for that and light enough to
+     read on a dark card, so text gets its own lighter blue. */
+  --theme-link: #8cbcf0;
+
+  /* Clerk's own variables, for its sign-in, account and menu screens. */
+  --clerk-color-primary: var(--color-primary);
+  --clerk-color-primary-foreground: #ffffff;
+  --clerk-color-background: var(--color-card);
+  --clerk-color-foreground: var(--color-body);
+  --clerk-color-muted-foreground: var(--color-muted);
+  --clerk-color-input: var(--color-page);
+  --clerk-color-input-foreground: var(--color-body);
+  --clerk-color-neutral: #ffffff;
+  --clerk-color-border: var(--color-line-strong);
+  --clerk-color-danger: var(--color-danger-text);
+  --clerk-color-success: var(--color-success-text);
+  --clerk-color-warning: var(--color-warning-text);
+}
+
+/* Outside Tailwind's layers, so it wins over the utility it replaces. */
+:root[data-theme="dark"]:not(:has(.landing-root)) .text-primary {
+  color: var(--theme-link);
 }
 
 /* Inline because it references the variable next/font sets on <html>. */
@@ -50,6 +122,16 @@
     @apply bg-page font-sans text-body;
     font-size: 16px;
     line-height: 1.5;
+    /* Only for switching theme. */
+    transition:
+      background-color 150ms ease,
+      color 150ms ease;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    body {
+      transition: none;
+    }
   }
 
   :is(a, button, input, select, textarea, summary):focus-visible {

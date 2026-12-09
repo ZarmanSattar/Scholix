@@ -10,11 +10,11 @@ const VARIANTS: Record<ButtonVariant, string> = {
   primary:
     "border-transparent bg-primary text-white not-disabled:hover:bg-primary-hover",
   secondary:
-    "border-line-strong bg-white text-ink not-disabled:hover:bg-page",
+    "border-line-strong bg-card text-ink not-disabled:hover:bg-page",
   ghost:
     "border-transparent bg-transparent text-primary not-disabled:hover:bg-tint/40",
   danger:
-    "border-transparent bg-danger-text text-white not-disabled:hover:bg-danger-text/90",
+    "border-transparent bg-danger-solid text-white not-disabled:hover:bg-danger-solid/90",
 };
 
 const SIZES: Record<ButtonSize, string> = {

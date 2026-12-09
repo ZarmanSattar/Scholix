@@ -289,7 +289,7 @@ export default function PaperUpload({
           accept="application/pdf,.pdf"
           disabled={busy || working}
           onChange={(event) => choose(event.target.files?.[0] ?? null)}
-          className="w-full text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border file:border-solid file:border-line-strong file:bg-white file:px-4 file:py-2 file:font-medium file:text-ink hover:file:bg-page disabled:opacity-50"
+          className="w-full text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border file:border-solid file:border-line-strong file:bg-card file:px-4 file:py-2 file:font-medium file:text-ink hover:file:bg-page disabled:opacity-50"
         />
       </label>
 

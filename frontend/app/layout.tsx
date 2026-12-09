@@ -33,6 +33,12 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
+// Sets data-theme on <html> before the first paint: the saved choice, or
+// else the system setting. Kept in step with THEME_KEY in
+// components/theme-toggle.tsx. globals.css keeps the dark values off the
+// signed-out landing page whatever this says.
+const THEME_SCRIPT = `(function(){var d=document.documentElement,t=null;try{t=localStorage.getItem("scholix-theme")}catch(e){}if(t!=="light"&&t!=="dark"){try{t=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}catch(e){t="light"}}d.setAttribute("data-theme",t)})()`;
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
@@ -42,6 +48,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
       className={`${inter.variable} ${jakarta.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body className="flex min-h-full flex-col">
         <ClerkProvider appearance={{ variables: { colorPrimary: "#1C4D8D" } }}>
           <AppShell>{children}</AppShell>

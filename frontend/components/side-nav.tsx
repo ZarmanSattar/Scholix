@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import ThemeToggle from "@/components/theme-toggle";
 
 type NavItem = {
   href: string;
@@ -116,6 +117,11 @@ export default function SideNav() {
           );
         })}
       </ul>
+      {/* Under Preferences and Privacy. SideNav is only used in the
+          sidebar, from md up; the phone bar has its own toggle. */}
+      <div className="mt-1 hidden md:block">
+        <ThemeToggle variant="sidebar" />
+      </div>
     </nav>
   );
 }
