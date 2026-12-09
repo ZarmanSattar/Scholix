@@ -274,10 +274,10 @@ function PaperView({
               </Card>
             </div>
 
-            {/* From lg up this column stays in view while the summary is
-                read. If it is taller than the screen it scrolls on its own,
-                so nothing in it is out of reach. */}
-            <div className="flex min-w-0 flex-col gap-6 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto">
+            {/* From lg up, on a window at least 900px tall, this column
+                stays in view while the summary is read. It never scrolls
+                on its own; anywhere else it flows with the page. */}
+            <div className="flex min-w-0 flex-col gap-6 [@media(min-width:64rem)_and_(min-height:900px)]:sticky [@media(min-width:64rem)_and_(min-height:900px)]:top-20 [@media(min-width:64rem)_and_(min-height:900px)]:self-start">
               <Card as="section">
                 <CardHeader title="Full text" />
                 <div className="p-5">

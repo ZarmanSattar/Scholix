@@ -71,6 +71,10 @@ const ABSTRACT_TLDR_ONLY =
   "Only a TLDR can be made from an abstract. Attach the PDF for an " +
   "overview or a structured summary.";
 
+const ABSTRACT_NO_SOURCES =
+  "Made from the abstract, so it has no page sources. Attach the PDF " +
+  "for an overview or a structured summary.";
+
 const NOTHING_TO_SUMMARIZE =
   "There is nothing to summarize yet. Attach a PDF and let it finish " +
   "being read first.";
@@ -117,9 +121,14 @@ function levelLabel(level: string): string {
   return LEVELS.find((entry) => entry.key === level)?.label ?? level;
 }
 
-/** Whether this summary was one the four fields were ever asked for. */
+/**
+ * Whether this summary was one the four fields were ever asked for.
+ *
+ * Not one made from an abstract: that has no page sources at all, which
+ * one line under its text says instead of a badge per field.
+ */
 function badgesApply(summary: Summary): boolean {
-  return summary.level === "structured" || summary.mode === ABSTRACT_ONLY;
+  return summary.level === "structured" && summary.mode !== ABSTRACT_ONLY;
 }
 
 /** "local" or "Groq (backup)", never a setting. */
@@ -400,9 +409,6 @@ function SummaryBody({
       )}
 
       <div className="flex flex-wrap items-center gap-2 empty:hidden">
-        {summary.mode === ABSTRACT_ONLY && (
-          <StatusBadge tone="warning">{ABSTRACT_BADGE}</StatusBadge>
-        )}
         {fromSaved && summary.current !== false && (
           <StatusBadge tone="neutral">{FROM_SAVED}</StatusBadge>
         )}
@@ -412,6 +418,10 @@ function SummaryBody({
       <p className="max-w-[70ch] text-base break-words whitespace-pre-wrap">
         {summary.summary_text}
       </p>
+
+      {summary.mode === ABSTRACT_ONLY && (
+        <p className={hintClass}>{ABSTRACT_NO_SOURCES}</p>
+      )}
 
       {structured &&
         FIELDS.map((entry) => {
@@ -865,7 +875,9 @@ export default function PaperSummary({
 
       {mode === null && <Notice tone="info" message={NOTHING_TO_SUMMARIZE} />}
 
-      {abstractOnly && (
+      {/* The one place this badge shows: for the paper, or for a summary
+          on screen that was made from the abstract before the PDF. */}
+      {(abstractOnly || current?.mode === ABSTRACT_ONLY) && (
         <p className="text-sm">
           <StatusBadge tone="warning">{ABSTRACT_BADGE}</StatusBadge>
         </p>
@@ -941,9 +953,19 @@ export default function PaperSummary({
         />
       )}
 
-      {job !== null && (
+      {/* Always mounted, so a change of job state is announced even when
+          the box below is not shown. */}
+      <p className="sr-only" aria-live="polite">
+        {job !== null &&
+          `${jobWords("summarize", job.state)}${
+            jobLevel !== null ? ` (${levelLabel(jobLevel)})` : ""
+          }`}
+      </p>
+
+      {/* A finished job says nothing the summary on screen does not. */}
+      {job !== null && !(job.state === COMPLETED && current !== undefined) && (
         <div className="flex flex-col gap-3 rounded-lg border border-line bg-page p-4">
-          <p className="text-sm" aria-live="polite">
+          <p className="text-sm">
             {jobWords("summarize", job.state)}
             {jobLevel !== null && ` (${levelLabel(jobLevel)})`}
           </p>
