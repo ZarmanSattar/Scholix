@@ -145,6 +145,14 @@ export function safeUrl(value: string | null | undefined): string | null {
   }
 }
 
+/**
+ * Padding on an inline link adds to the area that takes a click but not to
+ * the line it sits on, so the text does not move. Each one brings the link
+ * to at least 32px tall at its text size.
+ */
+const TITLE_HIT = "py-1.5";
+const SMALL_HIT = "py-2";
+
 function Outside({
   href,
   className = "text-primary underline",
@@ -321,7 +329,9 @@ function Abstract({ text }: { text: string | null }) {
           type="button"
           onClick={() => setOpen((current) => !current)}
           aria-expanded={open}
-          className="mt-1 cursor-pointer text-sm text-primary underline"
+          // 32px tall to tap, with negative margins so the spacing around
+          // it stays what it was.
+          className="-mt-0.5 -mb-1.5 flex min-h-8 w-fit cursor-pointer items-center text-sm text-primary underline"
         >
           {open ? "Show less" : "Show more"}
         </button>
@@ -379,12 +389,19 @@ export function HiddenSummary({ hidden }: { hidden: HiddenReport }) {
   );
 }
 
-function SaveButton({
+/**
+ * The top of a result card: the title, with Save at its right. Below 640px
+ * Save sits on its own full-width row above the title. A failed save shows
+ * its message under the title row, where there is room for it.
+ */
+function CardTop({
   paper,
   save,
+  title,
 }: {
   paper: Paper;
   save: SaveControl;
+  title: React.ReactNode;
 }) {
   const state = save.stateFor(paper);
   const problem = save.errorFor(paper);
@@ -408,42 +425,51 @@ function SaveButton({
   }, [state]);
 
   return (
-    <div ref={wrapper} className="mt-2 flex flex-wrap items-center gap-3">
-      {done ? (
-        <span ref={savedMark} tabIndex={-1} role="status">
-          {href !== null ? (
-            <Link
-              href={href}
-              aria-label={`Saved. Open ${paper.title}`}
-              className="rounded-full hover:underline"
-            >
-              <StatusBadge tone="success">Saved</StatusBadge>
-            </Link>
+    <>
+      {/* The title comes first for screen readers and the keyboard; only
+          on narrow screens is Save drawn above it. */}
+      <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-start sm:justify-between">
+        {title}
+        <div ref={wrapper} className="flex shrink-0 items-center">
+          {done ? (
+            <span ref={savedMark} tabIndex={-1} role="status">
+              {href !== null ? (
+                <Link
+                  href={href}
+                  aria-label={`Saved. Open ${paper.title}`}
+                  className="rounded-full hover:underline"
+                >
+                  <StatusBadge tone="success">Saved</StatusBadge>
+                </Link>
+              ) : (
+                <StatusBadge tone="success">Saved</StatusBadge>
+              )}
+            </span>
           ) : (
-            <StatusBadge tone="success">Saved</StatusBadge>
+            <Button
+              // Never a submit button: saving must not start a search.
+              type="button"
+              variant="primary"
+              // Full width and 44px on a phone; the smaller size beside
+              // the title from 640px up.
+              className="w-full sm:min-h-9 sm:w-auto sm:px-3 sm:py-1 sm:text-sm"
+              onClick={() => {
+                asked.current = true;
+                save.onSave(paper);
+              }}
+              disabled={busy}
+            >
+              {busy ? "Saving…" : "Save"}
+            </Button>
           )}
-        </span>
-      ) : (
-        <Button
-          // Never a submit button: saving must not start a search.
-          type="button"
-          variant="primary"
-          size="sm"
-          onClick={() => {
-            asked.current = true;
-            save.onSave(paper);
-          }}
-          disabled={busy}
-        >
-          {busy ? "Saving…" : "Save"}
-        </Button>
-      )}
+        </div>
+      </div>
       {/* After a failure the button reads "Save" again, so it can be tried
           once more. */}
       {problem !== null && (
         <Notice ref={notice} tone="danger" message={problem} />
       )}
-    </div>
+    </>
   );
 }
 
@@ -478,18 +504,31 @@ function ResultCard({
         : "Not open access",
   ].filter((chip) => chip !== null);
 
+  const title = (
+    // Focusable from code only, so "Show more" can bring the keyboard to
+    // the first of the newly shown results.
+    <h3
+      tabIndex={-1}
+      className="min-w-0 text-[17px] font-semibold break-words text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:flex-1"
+    >
+      {link ? (
+        <Outside href={link} className={`${TITLE_HIT} hover:underline`}>
+          {paper.title}
+        </Outside>
+      ) : (
+        paper.title
+      )}
+    </h3>
+  );
+
   return (
     <li>
       <Card className="flex flex-col gap-2 p-5">
-        <h3 className="text-[17px] font-semibold break-words text-ink">
-          {link ? (
-            <Outside href={link} className="hover:underline">
-              {paper.title}
-            </Outside>
-          ) : (
-            paper.title
-          )}
-        </h3>
+        {save !== undefined ? (
+          <CardTop paper={paper} save={save} title={title} />
+        ) : (
+          title
+        )}
 
         <p className="text-sm text-muted">{authorLine(paper.authors)}</p>
 
@@ -510,7 +549,11 @@ function ResultCard({
                 paper.citation_count === 1 ? "citation" : "citations"
               }${citationSource(paper)}`}
             {citations !== null && pdf && " · "}
-            {pdf && <Outside href={pdf}>PDF</Outside>}
+            {pdf && (
+              <Outside href={pdf} className={`${SMALL_HIT} text-primary underline`}>
+                PDF
+              </Outside>
+            )}
           </p>
         )}
 
@@ -522,7 +565,12 @@ function ResultCard({
             <span key={entry.key}>
               {index > 0 && ", "}
               {entry.href ? (
-                <Outside href={entry.href}>{entry.name}</Outside>
+                <Outside
+                  href={entry.href}
+                  className={`${SMALL_HIT} text-primary underline`}
+                >
+                  {entry.name}
+                </Outside>
               ) : (
                 entry.name
               )}
@@ -543,23 +591,37 @@ function ResultCard({
           </div>
         )}
 
-        {save !== undefined && <SaveButton paper={paper} save={save} />}
       </Card>
     </li>
   );
 }
 
+/** Asks the list to move the keyboard to one result's title. */
+export type FocusRequest = { index: number; tick: number };
+
 export function ResultList({
   results,
   save,
   relevance,
+  focus,
 }: {
   results: Paper[];
   save?: SaveControl;
   relevance?: Map<string, RelevanceInfo>;
+  focus?: FocusRequest | null;
 }) {
+  const list = useRef<HTMLUListElement | null>(null);
+
+  // Runs once the newly shown results are on the page.
+  useEffect(() => {
+    if (focus === null || focus === undefined) return;
+    const item = list.current?.children.item(focus.index);
+    const heading = item?.querySelector<HTMLElement>("h3");
+    heading?.focus();
+  }, [focus]);
+
   return (
-    <ul className="flex flex-col gap-4">
+    <ul ref={list} className="flex flex-col gap-4">
       {results.map((paper) => (
         <ResultCard
           key={paper.id}

@@ -251,6 +251,9 @@ export function countFilters(filters: Filters): number {
   return count;
 }
 
+/** A tick box and its words: one 44px row, all of it clickable. */
+const ROW_CLASS = "flex min-h-11 cursor-pointer items-center gap-2 pr-2";
+
 function errorId(field: keyof FilterErrors): string {
   return `filter-error-${field}`;
 }
@@ -354,9 +357,9 @@ export default function SearchFilters({
 
       <fieldset className="flex min-w-0 flex-col gap-1.5 md:col-span-2">
         <legend className={`mb-1.5 ${labelClass}`}>Paper type</legend>
-        <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <div className="flex flex-wrap gap-x-4">
           {KINDS.map(([value, label]) => (
-            <label key={value} className="flex min-h-8 items-center gap-2">
+            <label key={value} className={ROW_CLASS}>
               <input
                 type="checkbox"
                 checked={draft.types.includes(value)}
@@ -372,9 +375,9 @@ export default function SearchFilters({
 
       <fieldset className="flex min-w-0 flex-col gap-1.5 md:col-span-2">
         <legend className={`mb-1.5 ${labelClass}`}>Sources</legend>
-        <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <div className="flex flex-wrap gap-x-4">
           {enabled.map((value) => (
-            <label key={value} className="flex min-h-8 items-center gap-2">
+            <label key={value} className={ROW_CLASS}>
               <input
                 type="checkbox"
                 checked={draft.sources.includes(value)}
@@ -393,8 +396,8 @@ export default function SearchFilters({
         <FieldError field="sources" errors={errors} />
       </fieldset>
 
-      <div className="flex flex-wrap gap-4 md:col-span-2">
-        <label className="flex items-center gap-2">
+      <div className="flex flex-wrap gap-x-4 md:col-span-2">
+        <label className={ROW_CLASS}>
           <input
             type="checkbox"
             checked={draft.openAccess}
@@ -403,7 +406,7 @@ export default function SearchFilters({
           />
           <span>Open access only</span>
         </label>
-        <label className="flex items-center gap-2">
+        <label className={ROW_CLASS}>
           <input
             type="checkbox"
             checked={draft.hasPdf}

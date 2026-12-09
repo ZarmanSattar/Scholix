@@ -13,6 +13,7 @@ import Link from "next/link";
 import { useAuth } from "@clerk/nextjs";
 import { SOURCES } from "@/components/preferences-form";
 import { useProjects } from "@/components/projects-provider";
+import BackToTop from "@/components/back-to-top";
 import FilterPresets from "@/components/filter-presets";
 import SearchFilters, {
   type FilterDraft,
@@ -29,6 +30,7 @@ import {
   SOURCE_ORDER_NOTE,
   SourceStatusList,
   sourceLabel,
+  type FocusRequest,
   type Paper,
   type RelevanceInfo,
   type SaveControl,
@@ -79,6 +81,42 @@ const SEARCH_LIMIT_MS = 30_000;
 const AUTO_DELAY_MS = 1000;
 
 const TOO_LONG = "The search took too long. Please try again.";
+
+/** How many results are shown at first, and how many more each press adds. */
+const PAGE_SIZE = 12;
+
+/** Where this page keeps how many results were showing, next to the scroll. */
+function shownKey(userId: string, projectId: string | null): string {
+  return `scholix:search-shown:${userId}:${projectId ?? "none"}`;
+}
+
+function readShown(userId: string, projectId: string | null): number {
+  try {
+    const value = Number(
+      window.sessionStorage.getItem(shownKey(userId, projectId)),
+    );
+    return Number.isSafeInteger(value) && value > PAGE_SIZE ? value : PAGE_SIZE;
+  } catch {
+    return PAGE_SIZE;
+  }
+}
+
+function writeShown(
+  userId: string,
+  projectId: string | null,
+  count: number,
+): void {
+  try {
+    window.sessionStorage.setItem(shownKey(userId, projectId), String(count));
+  } catch {
+    // Remembering is optional.
+  }
+}
+
+/** "3 filters active", or "1 filter active". */
+function activeWords(count: number): string {
+  return `${count} ${count === 1 ? "filter" : "filters"} active`;
+}
 
 const KNOWN_SOURCES = SOURCES.map((entry) => entry.value as string);
 
@@ -221,6 +259,16 @@ export default function SearchPanel({
   const [lastFilters, setLastFilters] = useState<Filters>({});
 
   const [filtersOpen, setFiltersOpen] = useState(false);
+  // Set when the "filters active" chip opened the panel, so the keyboard
+  // follows into it rather than being left on a chip that has gone.
+  const focusPanelRef = useRef(false);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // How many of the results are on the page, and which one the keyboard
+  // should land on after "Show more".
+  const [shownCount, setShownCount] = useState(PAGE_SIZE);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  const shownRef = useRef(PAGE_SIZE);
   const [draft, setDraft] = useState<FilterDraft>(() => emptyDraft([]));
 
   // Carries the project it belongs to, so it is never read for another.
@@ -678,6 +726,7 @@ export default function SearchPanel({
     replyRef.current = reply;
     lastQueryRef.current = lastQuery;
     queryRef.current = query;
+    shownRef.current = shownCount;
   });
 
   // Results are shown straight away; this prepares the relevance order
@@ -881,6 +930,9 @@ export default function SearchPanel({
       if (gone()) return;
       // New results start where the reader is, not where old ones were left.
       scrollRef.current = null;
+      // A new search starts again from the first results.
+      setShownCount(PAGE_SIZE);
+      setFocusRequest(null);
       setReply(loaded);
       setLastQuery(text);
       setLastFilters(filters);
@@ -1045,6 +1097,8 @@ export default function SearchPanel({
         checkDraft(kept, sourcesOn).filters ?? {},
       );
       scrollRef.current = readLastScroll(userId, activeId);
+      // As many results as were showing, so the kept position is there.
+      setShownCount(readShown(userId, activeId));
 
       setQuery(last.query);
       setDraft(kept);
@@ -1082,6 +1136,7 @@ export default function SearchPanel({
       // has been used.
       if (replyRef.current === null || scrollRef.current !== null) return;
       writeLastScroll(userId, activeId, window.scrollY);
+      writeShown(userId, activeId, shownRef.current);
     };
     window.addEventListener("pagehide", keep);
     return () => {
@@ -1120,10 +1175,22 @@ export default function SearchPanel({
     setLastQuery(null);
     setSearchError(null);
     setPhase({ kind: "idle" });
+    setShownCount(PAGE_SIZE);
+    setFocusRequest(null);
     clearLastSearch(userId, activeId);
+    writeShown(userId, activeId, PAGE_SIZE);
     // The button goes away with the search.
     inputRef.current?.focus();
   }
+
+  // After the chip opened the panel, its first field takes the keyboard.
+  useEffect(() => {
+    if (!filtersOpen || !focusPanelRef.current) return;
+    focusPanelRef.current = false;
+    panelRef.current
+      ?.querySelector<HTMLElement>("input, select, button")
+      ?.focus();
+  }, [filtersOpen]);
 
   const awaitingAgreement = phase.kind === "confirm";
 
@@ -1233,6 +1300,8 @@ export default function SearchPanel({
     stopAutoTimer();
     if (checked.filters === null) return;
     submittedRef.current = text;
+    // Out of the way, so the results are not pushed down the page.
+    setFiltersOpen(false);
     void begin(text, checked.filters);
   }
 
@@ -1289,6 +1358,7 @@ export default function SearchPanel({
         if (checked.filters === null) return;
         stopAutoTimer();
         submittedRef.current = lastQuery;
+        setFiltersOpen(false);
         void begin(lastQuery, checked.filters);
       }}
       disabled={lastQuery === null || busy}
@@ -1327,6 +1397,8 @@ export default function SearchPanel({
             stopAutoTimer();
             if (checked.filters === null) return;
             submittedRef.current = trimmed;
+            // Out of the way, so the results are not pushed down the page.
+            setFiltersOpen(false);
             void begin(trimmed, checked.filters);
           }}
         >
@@ -1433,13 +1505,30 @@ export default function SearchPanel({
               aria-expanded={filtersOpen}
             >
               {filtersOpen ? "Hide filters" : "Filters"}
-              {filterCount !== null && filterCount > 0 && (
+              {/* While the panel is closed the chip beside this button
+                  says the same, so it is not repeated here. */}
+              {filtersOpen && filterCount !== null && filterCount > 0 && (
                 <span className="rounded-full bg-tint px-2 py-0.5 text-[13px] text-ink">
                   {filterCount} on
                 </span>
               )}
               {checked.filters === null && " (check values)"}
             </Button>
+            {!filtersOpen && filterCount !== null && filterCount > 0 && (
+              // 44px tall to tap; the pill inside is what shows.
+              <button
+                type="button"
+                onClick={() => {
+                  focusPanelRef.current = true;
+                  setFiltersOpen(true);
+                }}
+                className="group inline-flex min-h-11 cursor-pointer items-center rounded-full"
+              >
+                <span className="rounded-full bg-tint px-3 py-1 text-sm font-medium text-ink group-hover:underline">
+                  {activeWords(filterCount)}
+                </span>
+              </button>
+            )}
             {(reply !== null || query !== "") && (
               <Button
                 type="button"
@@ -1536,7 +1625,7 @@ export default function SearchPanel({
       {searchError !== null && <Notice tone="danger" message={searchError} />}
 
       {filtersOpen && (
-        <div className="flex flex-col gap-4">
+        <div ref={panelRef} className="flex flex-col gap-4">
           <SearchFilters
             draft={draft}
             enabled={enabled}
@@ -1725,7 +1814,11 @@ export default function SearchPanel({
                 <button
                   type="button"
                   aria-pressed={sorted}
-                  onClick={() => setSortedFor(rankSignature)}
+                  onClick={() => {
+                    setSortedFor(rankSignature);
+                    setShownCount(PAGE_SIZE);
+                    setFocusRequest(null);
+                  }}
                   className={sortClass(sorted)}
                 >
                   Sort by relevance
@@ -1733,7 +1826,11 @@ export default function SearchPanel({
                 <button
                   type="button"
                   aria-pressed={!sorted}
-                  onClick={() => setSortedFor(null)}
+                  onClick={() => {
+                    setSortedFor(null);
+                    setShownCount(PAGE_SIZE);
+                    setFocusRequest(null);
+                  }}
                   className={sortClass(!sorted)}
                 >
                   Original order
@@ -1767,13 +1864,50 @@ export default function SearchPanel({
               <p>{emptyText()}</p>
             </Card>
           ) : (
-            <ResultList
-              results={shownResults}
-              save={saveControl}
-              relevance={sorted ? relevance : undefined}
-            />
+            <>
+              <ResultList
+                results={shownResults.slice(0, shownCount)}
+                save={saveControl}
+                relevance={sorted ? relevance : undefined}
+                focus={focusRequest}
+              />
+              {shownResults.length > PAGE_SIZE && (
+                <div className="flex flex-col items-start gap-2">
+                  {shownCount < shownResults.length && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        const from = shownCount;
+                        setShownCount(from + PAGE_SIZE);
+                        // The keyboard goes to the first new result, since
+                        // this button moves down or goes away.
+                        setFocusRequest((last) => ({
+                          index: from,
+                          tick: (last?.tick ?? 0) + 1,
+                        }));
+                      }}
+                    >
+                      {shownResults.length - shownCount < PAGE_SIZE
+                        ? `Show the last ${shownResults.length - shownCount}`
+                        : `Show ${PAGE_SIZE} more`}
+                    </Button>
+                  )}
+                  <p className={hintClass} aria-live="polite">
+                    Showing {Math.min(shownCount, shownResults.length)} of{" "}
+                    {shownResults.length}
+                  </p>
+                </div>
+              )}
+            </>
           )}
         </div>
+      )}
+
+      {reply !== null && (
+        <BackToTop
+          onTop={() => inputRef.current?.focus({ preventScroll: true })}
+        />
       )}
     </div>
   );
