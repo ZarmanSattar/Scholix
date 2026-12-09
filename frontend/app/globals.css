@@ -35,6 +35,8 @@
 /* Inline because it references the variable next/font sets on <html>. */
 @theme inline {
   --font-sans: var(--font-inter), system-ui, sans-serif;
+  --font-display: var(--font-jakarta), var(--font-inter), system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
 }
 
 @layer base {
@@ -53,5 +55,263 @@
   :is(a, button, input, select, textarea, summary):focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
+  }
+}
+
+/* ------------------------------------------------------------------
+ * Landing page (signed out). Everything here is prefixed "landing-".
+ * These rules sit outside Tailwind's layers on purpose, so a hover
+ * state here wins over a utility such as bg-primary on the same element.
+ * Animation and transition delays come from --landing-delay, set per
+ * element with a class such as [--landing-delay:0.08s].
+ * ------------------------------------------------------------------ */
+
+@keyframes landing-up {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes landing-pop {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes landing-word {
+  from { opacity: 0; transform: translateY(0.45em); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes landing-blink {
+  50% { opacity: 0; }
+}
+@keyframes landing-fill {
+  from { width: 6%; }
+  to { width: 100%; }
+}
+@keyframes landing-drift {
+  to { background-position: 24px 48px; }
+}
+@keyframes landing-ring {
+  0% { box-shadow: 0 0 0 0 rgba(73, 136, 196, 0.5); }
+  100% { box-shadow: 0 0 0 9px rgba(73, 136, 196, 0); }
+}
+@keyframes landing-bob {
+  50% { transform: translateY(-10px); }
+}
+@keyframes landing-scan {
+  from { top: 8%; }
+  to { top: 84%; }
+}
+@keyframes landing-glow {
+  50% { transform: translateX(-50%) scale(1.08); opacity: 0.8; }
+}
+
+html:has(.landing-root) {
+  scroll-behavior: smooth;
+}
+
+.landing-up {
+  animation: landing-up 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) var(--landing-delay, 0s) both;
+}
+.landing-pop {
+  animation: landing-pop 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) var(--landing-delay, 0s) both;
+}
+.landing-word {
+  display: inline-block;
+  animation: landing-word 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) var(--landing-delay, 0s) both;
+}
+.landing-caret {
+  display: inline-block;
+  width: 2px;
+  height: 16px;
+  margin-left: 2px;
+  vertical-align: -3px;
+  background: var(--color-primary);
+  animation: landing-blink 1s steps(1) infinite;
+}
+.landing-live {
+  animation: landing-ring 1.6s ease-out infinite;
+}
+.landing-fill {
+  animation: landing-fill 2.6s ease-in-out var(--landing-delay, 0s) infinite alternate;
+}
+.landing-bob {
+  animation: landing-bob 5s ease-in-out var(--landing-delay, 0s) infinite;
+}
+.landing-scan {
+  animation: landing-scan 2.4s ease-in-out infinite alternate;
+}
+.landing-drift {
+  animation: landing-drift 7s linear infinite;
+}
+
+/* Scroll reveals: useReveal adds landing-in. */
+.landing-rv {
+  opacity: 0;
+  transform: translateY(28px);
+  transition:
+    opacity 0.8s ease var(--landing-delay, 0s),
+    transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) var(--landing-delay, 0s);
+}
+.landing-rv.landing-in {
+  opacity: 1;
+  transform: none;
+}
+
+/* The highlighter swipe under a heading's last words. */
+.landing-hl {
+  background-image: linear-gradient(var(--color-tint), var(--color-tint));
+  background-repeat: no-repeat;
+  background-position: 0 88%;
+  background-size: 0% 32%;
+  transition: background-size 1.1s cubic-bezier(0.2, 0.7, 0.2, 1) 0.45s;
+}
+.landing-in .landing-hl {
+  background-size: 100% 32%;
+}
+/* On the dark call to action the marker fills the word and turns it dark. */
+.landing-hl.landing-dk {
+  padding: 0 8px;
+  border-radius: 8px;
+  background-position: 0 50%;
+  transition:
+    background-size 1s cubic-bezier(0.2, 0.7, 0.2, 1) 0.45s,
+    color 0.4s ease 0.9s;
+}
+.landing-in .landing-hl.landing-dk {
+  background-size: 100% 100%;
+  color: var(--color-ink);
+}
+
+/* Icon outlines draw themselves on reveal (paths use pathLength="1"). */
+.landing-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+.landing-rv .landing-draw {
+  stroke-dashoffset: 1;
+}
+.landing-rv.landing-in .landing-draw {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 1.3s ease 0.35s;
+}
+
+.landing-lift {
+  transition:
+    transform 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease;
+}
+.landing-lift:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 18px 40px rgba(15, 40, 84, 0.08);
+  border-color: var(--color-tint);
+}
+.landing-ico {
+  transition:
+    transform 0.35s cubic-bezier(0.3, 1.6, 0.5, 1),
+    background-color 0.25s;
+}
+.landing-lift:hover .landing-ico {
+  transform: rotate(-8deg) scale(1.1);
+  background-color: var(--color-tint);
+}
+
+.landing-btn {
+  transition:
+    background-color 0.2s,
+    transform 0.15s,
+    box-shadow 0.2s;
+}
+.landing-btn:hover {
+  transform: translateY(-1px);
+}
+.landing-btn-primary:hover {
+  background-color: var(--color-primary-hover);
+  box-shadow: 0 10px 24px rgba(28, 77, 141, 0.25);
+}
+.landing-btn-ghost:hover {
+  background-color: #f3f8fc;
+}
+.landing-shine {
+  position: relative;
+  overflow: hidden;
+}
+.landing-shine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.35) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 0.8s ease;
+}
+.landing-shine:hover::after {
+  transform: translateX(120%);
+}
+
+.landing-ddots {
+  background-image: radial-gradient(rgba(189, 232, 245, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* The hero's grid, faded at the edges, and its breathing glow. */
+.landing-herobg {
+  position: relative;
+  overflow: hidden;
+}
+.landing-herobg::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(#e3ecf4 1px, transparent 1px),
+    linear-gradient(90deg, #e3ecf4 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 70% 55% at 50% 28%, #000 25%, transparent 75%);
+}
+.landing-herobg::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 520px;
+  width: 1200px;
+  height: 640px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: radial-gradient(closest-side, rgba(73, 136, 196, 0.3), rgba(189, 232, 245, 0.22) 55%, transparent);
+  filter: blur(24px);
+  animation: landing-glow 9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:has(.landing-root) {
+    scroll-behavior: auto;
+  }
+  .landing-root *,
+  .landing-root *::before,
+  .landing-root *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .landing-rv {
+    opacity: 1;
+    transform: none;
+  }
+  .landing-rv .landing-draw {
+    stroke-dashoffset: 0;
+  }
+  .landing-hl {
+    background-size: 100% 32%;
+  }
+  .landing-hl.landing-dk {
+    background-size: 100% 100%;
+    color: var(--color-ink);
+  }
+  .landing-btn:hover,
+  .landing-lift:hover,
+  .landing-lift:hover .landing-ico {
+    transform: none;
+  }
+  .landing-shine::after {
+    display: none;
   }
 }

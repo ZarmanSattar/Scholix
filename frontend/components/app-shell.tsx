@@ -1,18 +1,18 @@
 import { Suspense } from "react";
-import { SignInButton, SignUpButton, UserButton } from "@clerk/nextjs";
+import { UserButton } from "@clerk/nextjs";
 import { auth } from "@clerk/nextjs/server";
 import AccountGate from "@/components/account-gate";
 import AfterHydration from "@/components/after-hydration";
 import ProjectSwitcher from "@/components/project-switcher";
+import LandingPage from "@/components/landing/landing-page";
 import ProjectsProvider from "@/components/projects-provider";
 import SessionSwitch from "@/components/session-switch";
 import SideNav from "@/components/side-nav";
-import { Button } from "@/components/ui/button";
 
 /*
- * The Clerk buttons below render nothing on the server but read
- * clerk.loaded while rendering, so they can produce markup the server
- * never sent. Holding them back with AfterHydration until hydration keeps
+ * Clerk's UserButton renders nothing on the server but reads
+ * clerk.loaded while rendering, so it can produce markup the server
+ * never sent. Holding it back with AfterHydration until hydration keeps
  * the first client render identical to the server's.
  */
 
@@ -30,19 +30,10 @@ async function Session({ children }: { children: React.ReactNode }) {
     <SessionSwitch
       startSignedIn={userId !== null}
       signedIn={<SignedIn>{children}</SignedIn>}
-      signedOut={<SignedOut />}
+      signedOut={<LandingPage />}
     />
   );
 }
-
-// The links between Clerk's two modals lead to its hosted pages, so they
-// are hidden. The card behind the modal offers both choices.
-const HIDE_SWITCH_LINK = {
-  elements: {
-    footerAction__signIn: { display: "none" },
-    footerAction__signUp: { display: "none" },
-  },
-};
 
 function LogoMark() {
   return (
@@ -90,37 +81,5 @@ function SignedIn({ children }: { children: React.ReactNode }) {
         </ProjectsProvider>
       </div>
     </div>
-  );
-}
-
-function SignedOut() {
-  return (
-    <main className="flex flex-1 items-center justify-center p-4">
-      <div className="w-full max-w-[420px] rounded-2xl border border-line bg-card p-8">
-        <div className="flex items-center gap-3">
-          <LogoMark />
-          <h1 className="text-xl font-semibold text-ink">Scholix</h1>
-        </div>
-
-        <p className="mt-4 text-muted">
-          Find, save and summarise research papers.
-        </p>
-
-        {/* The minimum height is two buttons and their gap, so the card
-            does not jump when they appear after hydration. */}
-        <div className="mt-6 flex min-h-[100px] flex-col gap-3">
-          <Suspense>
-            <AfterHydration>
-              <SignInButton mode="modal" appearance={HIDE_SWITCH_LINK}>
-                <Button variant="primary">Sign in</Button>
-              </SignInButton>
-              <SignUpButton mode="modal" appearance={HIDE_SWITCH_LINK}>
-                <Button variant="secondary">Create account</Button>
-              </SignUpButton>
-            </AfterHydration>
-          </Suspense>
-        </div>
-      </div>
-    </main>
   );
 }
