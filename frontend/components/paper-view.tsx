@@ -263,7 +263,8 @@ function PaperView({
                 <CardHeader title="Abstract" />
                 <div className="p-5">
                   {(paper.abstract ?? "").trim() !== "" ? (
-                    <p className="break-words whitespace-pre-wrap">
+                    // About 70 characters a line, for easier reading.
+                    <p className="max-w-[70ch] break-words whitespace-pre-wrap">
                       <ScienceText text={paper.abstract ?? ""} />
                     </p>
                   ) : (
@@ -273,7 +274,10 @@ function PaperView({
               </Card>
             </div>
 
-            <div className="flex min-w-0 flex-col gap-6">
+            {/* From lg up this column stays in view while the summary is
+                read. If it is taller than the screen it scrolls on its own,
+                so nothing in it is out of reach. */}
+            <div className="flex min-w-0 flex-col gap-6 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto">
               <Card as="section">
                 <CardHeader title="Full text" />
                 <div className="p-5">
@@ -405,59 +409,91 @@ function OutsideButton({
   );
 }
 
-const NOT_KNOWN = "Not known";
+/**
+ * Each detail as its label, the name it goes by in the "Not known" line,
+ * and its value, or null when the sources did not give one.
+ */
+type DetailRow = {
+  label: string;
+  missingName: string;
+  value: React.ReactNode | null;
+};
 
 function Details({ paper }: { paper: SavedPaper }) {
   const found = foundInLinks(paper.sources);
   const citations = citationWords(paper);
 
-  const rows: [string, React.ReactNode][] = [
-    ["Type", kindWords(paper.kinds) ?? NOT_KNOWN],
-    ["Field", fieldWords(paper.field_tags) ?? NOT_KNOWN],
-    ["Language", languageWords(paper.language) ?? NOT_KNOWN],
-    [
-      "Citations",
-      citations === null ? NOT_KNOWN : `${citations}${citationSource(paper)}`,
-    ],
-    [
-      "Open access",
-      paper.open_access === null ? NOT_KNOWN : paper.open_access ? "Yes" : "No",
-    ],
-    ["DOI", paper.doi ?? NOT_KNOWN],
-    ["arXiv ID", paper.arxiv_id ?? NOT_KNOWN],
-    [
-      "Found in",
-      found.length === 0
-        ? NOT_KNOWN
-        : found.map((entry, index) => (
-            <span key={entry.key}>
-              {index > 0 && ", "}
-              {entry.href ? (
-                <a
-                  href={entry.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary underline"
-                >
-                  {entry.name}
-                </a>
-              ) : (
-                entry.name
-              )}
-            </span>
-          )),
-    ],
-    ["Saved on", formatDate(paper.created_at)],
+  const rows: DetailRow[] = [
+    { label: "Type", missingName: "type", value: kindWords(paper.kinds) },
+    { label: "Field", missingName: "field", value: fieldWords(paper.field_tags) },
+    {
+      label: "Language",
+      missingName: "language",
+      value: languageWords(paper.language),
+    },
+    {
+      label: "Citations",
+      missingName: "citations",
+      value: citations === null ? null : `${citations}${citationSource(paper)}`,
+    },
+    {
+      label: "Open access",
+      missingName: "open access",
+      value:
+        paper.open_access === null ? null : paper.open_access ? "Yes" : "No",
+    },
+    { label: "DOI", missingName: "DOI", value: paper.doi || null },
+    { label: "arXiv ID", missingName: "arXiv ID", value: paper.arxiv_id || null },
+    {
+      label: "Found in",
+      missingName: "where it was found",
+      value:
+        found.length === 0
+          ? null
+          : found.map((entry, index) => (
+              <span key={entry.key}>
+                {index > 0 && ", "}
+                {entry.href ? (
+                  <a
+                    href={entry.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-primary underline"
+                  >
+                    {entry.name}
+                  </a>
+                ) : (
+                  entry.name
+                )}
+              </span>
+            )),
+    },
+    {
+      label: "Saved on",
+      missingName: "date saved",
+      value: formatDate(paper.created_at),
+    },
   ];
 
+  const known = rows.filter((row) => row.value !== null && row.value !== "");
+  const missing = rows.filter((row) => row.value === null || row.value === "");
+
   return (
-    <dl className="flex flex-col gap-3 p-5">
-      {rows.map(([label, value]) => (
-        <div key={label}>
-          <dt className={labelClass}>{label}</dt>
-          <dd className="break-words">{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <div className="flex flex-col gap-3 p-5">
+      <dl className="flex flex-col gap-3">
+        {known.map((row) => (
+          <div key={row.label}>
+            <dt className={labelClass}>{row.label}</dt>
+            <dd className="break-words">{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+      {/* Gathered on one line, rather than a row of "Not known" each. */}
+      {missing.length > 0 && (
+        <p className="text-sm text-muted">
+          Not known: {missing.map((row) => row.missingName).join(", ")}
+        </p>
+      )}
+    </div>
   );
 }

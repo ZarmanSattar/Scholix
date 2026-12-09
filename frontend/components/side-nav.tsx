@@ -119,3 +119,47 @@ export default function SideNav() {
     </nav>
   );
 }
+
+/**
+ * The same links as a bar fixed to the bottom of the screen, below md
+ * only. From md up the sidebar above is used instead.
+ */
+export function TabBar() {
+  const pathname = usePathname();
+
+  return (
+    <nav
+      aria-label="Main"
+      // The padding keeps the links clear of the iPhone home bar.
+      className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card pb-[env(safe-area-inset-bottom)] md:hidden"
+    >
+      <ul className="grid grid-cols-4">
+        {ORDERED_ITEMS.map(({ href, label, icon }) => {
+          const active = isActive(pathname, href);
+          return (
+            <li key={href}>
+              <Link
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={`flex min-h-14 flex-col items-center justify-center gap-1 px-1 text-xs font-medium ${
+                  active ? "text-primary" : "text-muted hover:text-ink"
+                }`}
+              >
+                {/* The pill behind the icon marks the current page without
+                    relying on colour alone. */}
+                <span
+                  className={`flex h-7 w-12 items-center justify-center rounded-full ${
+                    active ? "bg-tint" : ""
+                  }`}
+                >
+                  {icon}
+                </span>
+                {label}
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
+  );
+}

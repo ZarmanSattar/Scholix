@@ -430,7 +430,8 @@ function CardTop({
           on narrow screens is Save drawn above it. */}
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-start sm:justify-between">
         {title}
-        <div ref={wrapper} className="flex shrink-0 items-center">
+        {/* 44px tall whether it holds Save or the Saved badge. */}
+        <div ref={wrapper} className="flex min-h-11 shrink-0 items-center">
           {done ? (
             <span ref={savedMark} tabIndex={-1} role="status">
               {href !== null ? (
@@ -450,9 +451,9 @@ function CardTop({
               // Never a submit button: saving must not start a search.
               type="button"
               variant="primary"
-              // Full width and 44px on a phone; the smaller size beside
-              // the title from 640px up.
-              className="w-full sm:min-h-9 sm:w-auto sm:px-3 sm:py-1 sm:text-sm"
+              // Full width on a phone, its own width from 640px up; 44px
+              // tall either way.
+              className="w-full sm:w-auto"
               onClick={() => {
                 asked.current = true;
                 save.onSave(paper);

@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { authorLine, YearVenue } from "@/components/search-results";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClasses } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
+import { inputClass, labelClass, selectClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
-import { StatTile } from "@/components/ui/stat-tile";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { moveFocus } from "@/lib/focus";
 import {
@@ -269,6 +269,94 @@ function Chip({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** Which papers the stat tiles narrow the list to. */
+type Show = "all" | "pdf" | "ready" | "reading";
+
+type Sort = "recent" | "title" | "year";
+
+const SORTS: ReadonlyArray<[Sort, string]> = [
+  ["recent", "Recently saved"],
+  ["title", "Title A–Z"],
+  ["year", "Year (newest first)"],
+];
+
+const SHOWS: ReadonlyArray<{
+  key: Show;
+  label: string;
+  keep: (paper: SavedPaper) => boolean;
+}> = [
+  { key: "all", label: "Saved papers", keep: () => true },
+  { key: "pdf", label: "PDFs attached", keep: (row) => row.has_pdf === true },
+  { key: "ready", label: "Full text ready", keep: (row) => row.status === "ready" },
+  { key: "reading", label: "Reading now", keep: beingRead },
+];
+
+/** Whether every word typed appears in the title or the authors. */
+function matches(paper: SavedPaper, typed: string): boolean {
+  const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text = `${paper.title} ${paper.authors.join(" ")}`.toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+function savedTime(paper: SavedPaper): number {
+  const time = Date.parse(paper.created_at);
+  return Number.isNaN(time) ? 0 : time;
+}
+
+function sortPapers(rows: SavedPaper[], sort: Sort): SavedPaper[] {
+  const copy = [...rows];
+  if (sort === "title") {
+    copy.sort((left, right) =>
+      left.title.localeCompare(right.title, undefined, { sensitivity: "base" }),
+    );
+  } else if (sort === "year") {
+    // Papers with no year go last.
+    copy.sort(
+      (left, right) =>
+        (right.year ?? Number.NEGATIVE_INFINITY) -
+        (left.year ?? Number.NEGATIVE_INFINITY),
+    );
+  } else {
+    copy.sort((left, right) => savedTime(right) - savedTime(left));
+  }
+  return copy;
+}
+
+/**
+ * A stat tile that is also a filter. It looks like the other tiles, and
+ * the chosen one is marked by a border and tint as well as aria-pressed.
+ */
+function FilterTile({
+  label,
+  value,
+  pressed,
+  onPress,
+}: {
+  label: string;
+  value: number;
+  pressed: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onPress}
+      className={`cursor-pointer rounded-xl border px-5 py-4 text-left ${
+        pressed
+          ? "border-primary bg-tint/40 ring-1 ring-primary"
+          : "border-line bg-card hover:bg-page"
+      }`}
+    >
+      <span className="block text-sm text-muted">{label}</span>
+      <span className="block text-[28px] leading-tight font-bold text-ink">
+        {value}
+      </span>
+    </button>
+  );
+}
+
 export default function SavedPapers({
   apiBase,
   projectId,
@@ -284,10 +372,22 @@ export default function SavedPapers({
   const [removing, setRemoving] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
 
+  // Narrowing and ordering happen here only: nothing is asked of the server.
+  const [typed, setTyped] = useState("");
+  const [sort, setSort] = useState<Sort>("recent");
+  const [show, setShow] = useState<Show>("all");
+
   const rows = papers ?? [];
+  const keep = SHOWS.find((entry) => entry.key === show)?.keep ?? (() => true);
+  const visible = sortPapers(
+    rows.filter((row) => keep(row) && matches(row, typed)),
+    sort,
+  );
+  const narrowed = show !== "all" || typed.trim() !== "";
 
   const list = useRef<HTMLUListElement | null>(null);
   const heading = useRef<HTMLSpanElement | null>(null);
+  const searchBox = useRef<HTMLInputElement | null>(null);
   // Where the keyboard goes once the question is off the screen: a paper's
   // Remove button, or the list heading for null.
   const focusNext = useRef<string | null | undefined>(undefined);
@@ -301,10 +401,10 @@ export default function SavedPapers({
     moveFocus(button ?? heading.current, list.current);
   });
 
-  /** The paper in the row below this one, if there is one. */
+  /** The paper in the row below this one on screen, if there is one. */
   function rowBelow(paperId: string): string | null {
-    const index = rows.findIndex((row) => row.id === paperId);
-    return rows[index + 1]?.id ?? null;
+    const index = visible.findIndex((row) => row.id === paperId);
+    return visible[index + 1]?.id ?? null;
   }
 
   // The project a reply belongs to, so a late answer for the project the
@@ -386,17 +486,20 @@ export default function SavedPapers({
 
       {loaded && (
         <>
+          {/* Each tile shows only its papers; pressing the chosen one again
+              goes back to all of them. */}
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <StatTile label="Saved papers" value={rows.length} />
-            <StatTile
-              label="PDFs attached"
-              value={rows.filter((row) => row.has_pdf === true).length}
-            />
-            <StatTile
-              label="Full text ready"
-              value={rows.filter((row) => row.status === "ready").length}
-            />
-            <StatTile label="Reading now" value={rows.filter(beingRead).length} />
+            {SHOWS.map((entry) => (
+              <FilterTile
+                key={entry.key}
+                label={entry.label}
+                value={rows.filter(entry.keep).length}
+                pressed={show === entry.key}
+                onPress={() =>
+                  setShow(show === entry.key ? "all" : entry.key)
+                }
+              />
+            ))}
           </div>
 
           <Card as="section">
@@ -409,14 +512,76 @@ export default function SavedPapers({
             />
 
             {rows.length === 0 && (
-              <p className="p-5">
-                Nothing here yet. Papers you save from Search appear here.
-              </p>
+              <div className="flex flex-col items-start gap-4 p-5">
+                <p>
+                  No papers in this project yet. Find some and save them
+                  here.
+                </p>
+                <Link href="/search" className={buttonClasses("primary")}>
+                  Find papers
+                </Link>
+              </div>
             )}
 
             {rows.length > 0 && (
+              <div className="flex flex-col gap-3 border-b border-line px-5 py-4">
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="flex min-w-0 flex-1 basis-60 flex-col gap-1.5">
+                    <span className={labelClass}>Search your papers</span>
+                    <input
+                      ref={searchBox}
+                      type="search"
+                      value={typed}
+                      placeholder="Title or author"
+                      onChange={(event) => setTyped(event.target.value)}
+                      className={inputClass}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className={labelClass}>Sort by</span>
+                    <select
+                      value={sort}
+                      onChange={(event) => setSort(event.target.value as Sort)}
+                      className={`${selectClass} w-auto!`}
+                    >
+                      {SORTS.map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {/* Said aloud as the list narrows, since typing gives no
+                    other sign of it. */}
+                <p className="text-sm text-muted" aria-live="polite">
+                  {narrowed
+                    ? `Showing ${visible.length} of ${rows.length}`
+                    : `${rows.length} ${rows.length === 1 ? "paper" : "papers"}`}
+                </p>
+              </div>
+            )}
+
+            {rows.length > 0 && visible.length === 0 && (
+              <div className="flex flex-wrap items-center gap-3 p-5">
+                <p>No papers match.</p>
+                <Button
+                  onClick={() => {
+                    setTyped("");
+                    setShow("all");
+                    // This button goes away, so the keyboard goes back to
+                    // the search box.
+                    searchBox.current?.focus();
+                  }}
+                >
+                  Clear
+                </Button>
+              </div>
+            )}
+
+            {visible.length > 0 && (
               <ul ref={list} className="divide-y divide-line">
-                {rows.map((paper) => (
+                {visible.map((paper) => (
                   <li key={paper.id} className="flex flex-col gap-3 px-5 py-4">
                     <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-6">
                       <div className="flex min-w-0 flex-col gap-1">

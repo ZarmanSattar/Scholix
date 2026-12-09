@@ -408,7 +408,8 @@ function SummaryBody({
         )}
       </div>
 
-      <p className="text-base break-words whitespace-pre-wrap">
+      {/* About 70 characters a line, for easier reading. */}
+      <p className="max-w-[70ch] text-base break-words whitespace-pre-wrap">
         {summary.summary_text}
       </p>
 
@@ -421,7 +422,9 @@ function SummaryBody({
               <p className="text-[13px] font-semibold text-primary">
                 {entry.label}
               </p>
-              <p className="text-base break-words whitespace-pre-wrap">{value}</p>
+              <p className="max-w-[70ch] text-base break-words whitespace-pre-wrap">
+                {value}
+              </p>
               {grouped && (
                 <SourceChips
                   label="Sources"

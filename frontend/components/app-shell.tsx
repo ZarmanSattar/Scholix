@@ -7,7 +7,7 @@ import ProjectSwitcher from "@/components/project-switcher";
 import LandingPage from "@/components/landing/landing-page";
 import ProjectsProvider from "@/components/projects-provider";
 import SessionSwitch from "@/components/session-switch";
-import SideNav from "@/components/side-nav";
+import SideNav, { TabBar } from "@/components/side-nav";
 
 /*
  * Clerk's UserButton renders nothing on the server but reads
@@ -56,7 +56,9 @@ function SignedIn({ children }: { children: React.ReactNode }) {
         Skip to main content
       </a>
 
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-sidebar px-4 py-2 md:sticky md:top-0 md:h-dvh md:w-60 md:shrink-0 md:flex-col md:flex-nowrap md:items-stretch md:justify-start md:gap-6 md:overflow-y-auto md:px-3 md:py-4">
+      {/* The sidebar, from md up. Below md the logo moves into the top bar
+          and the links into the tab bar at the bottom. */}
+      <div className="hidden bg-sidebar md:sticky md:flex md:top-0 md:h-dvh md:w-60 md:shrink-0 md:flex-col md:flex-nowrap md:items-stretch md:justify-start md:gap-6 md:overflow-y-auto md:px-3 md:py-4">
         <div className="flex items-center gap-3 md:px-2">
           <LogoMark />
           <span className="text-xl font-semibold text-white">Scholix</span>
@@ -66,8 +68,17 @@ function SignedIn({ children }: { children: React.ReactNode }) {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <ProjectsProvider>
-          <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-line bg-card px-4 md:px-6">
-            <ProjectSwitcher />
+          {/* One 56px row on a phone: logo, project, account. */}
+          <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line bg-card px-4 md:h-16 md:gap-4 md:px-6">
+            <span className="md:hidden">
+              <LogoMark />
+            </span>
+            {/* Below md the project list opens from the left edge of this
+                bar rather than from the switcher, so it fits on a narrow
+                screen. */}
+            <div className="flex min-w-0 flex-1 max-md:[&>div]:static">
+              <ProjectSwitcher />
+            </div>
             <Suspense>
               <AfterHydration>
                 <UserButton />
@@ -75,11 +86,18 @@ function SignedIn({ children }: { children: React.ReactNode }) {
             </Suspense>
           </header>
 
-          <main id="main" className="flex-1 min-w-0">
+          {/* Room at the bottom on a phone, so the tab bar never covers
+              the end of the page. */}
+          <main
+            id="main"
+            className="min-w-0 flex-1 pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0"
+          >
             <AccountGate>{children}</AccountGate>
           </main>
         </ProjectsProvider>
       </div>
+
+      <TabBar />
     </div>
   );
 }

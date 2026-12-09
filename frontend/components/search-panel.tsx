@@ -1541,7 +1541,8 @@ export default function SearchPanel({
             )}
           </div>
 
-          <label className="flex items-center gap-2">
+          {/* 44px tall, and every part of the row ticks the box. */}
+          <label className="flex min-h-11 w-fit cursor-pointer items-center gap-2 pr-2">
             <input
               type="checkbox"
               checked={decomposeOn}
