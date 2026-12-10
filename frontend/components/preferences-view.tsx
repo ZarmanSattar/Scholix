@@ -4,10 +4,10 @@ import { useEffect, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { useAccountGate } from "@/components/account-gate";
 import PreferencesForm from "@/components/preferences-form";
-import { Card } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
 import { Page } from "@/components/ui/page";
 import { PageHeader } from "@/components/ui/page-header";
+import { Skeleton } from "@/components/ui/skeleton";
 import { fetchMe, type MeResult } from "@/lib/account";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
@@ -43,7 +43,7 @@ export default function PreferencesView() {
 
   if (!isLoaded) {
     return (
-      <Page>
+      <Page wide>
         <p>Loading…</p>
       </Page>
     );
@@ -51,7 +51,7 @@ export default function PreferencesView() {
 
   if (!isSignedIn || !userId) {
     return (
-      <Page>
+      <Page wide>
         <p>Sign in to continue.</p>
       </Page>
     );
@@ -60,16 +60,38 @@ export default function PreferencesView() {
   const result = entry !== null && entry.userId === userId ? entry.result : null;
 
   return (
-    <Page>
+    <Page wide>
       <PageHeader
         title="Preferences"
         description="Your role, research interests, citation style and the sources Scholix searches."
       />
 
       {result === null && (
-        <p role="status" className="text-muted">
-          Loading your profile…
-        </p>
+        // The form's two cards, one column below lg.
+        <div
+          role="status"
+          className="grid max-w-xl grid-cols-1 items-stretch gap-6 lg:max-w-none lg:grid-cols-2"
+        >
+          <span className="sr-only">Loading your profile…</span>
+          {[0, 1].map((card) => (
+            <div
+              key={card}
+              className="rounded-xl border border-line bg-card"
+            >
+              <div className="border-b border-line px-5 py-4">
+                <Skeleton className="h-5 w-32" />
+              </div>
+              <div className="flex flex-col gap-4 p-5">
+                {[0, 1, 2].map((field) => (
+                  <div key={field} className="flex flex-col gap-1.5">
+                    <Skeleton className="h-4 w-28" />
+                    <Skeleton className="h-11 w-full rounded-lg" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
       {result?.kind === "error" && (
@@ -77,9 +99,10 @@ export default function PreferencesView() {
       )}
 
       {result?.kind === "ready" && (
-        <Card className="p-5">
+        // The form draws its own cards, one per group; they fade up as one.
+        <div className="app-fade-up">
           <PreferencesForm key={userId} apiBase={API} profile={result.profile} />
-        </Card>
+        </div>
       )}
     </Page>
   );

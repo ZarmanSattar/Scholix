@@ -1,4 +1,4 @@
-import AuthButton from "./auth-button";
+import AuthButton, { SignedOutOnly } from "./auth-button";
 import { Reveal } from "./shared";
 
 export default function CallToAction() {
@@ -10,7 +10,7 @@ export default function CallToAction() {
             Start your first project <span className="landing-hl landing-dk">today.</span>
           </h2>
           <p className="mx-auto mt-4 max-w-[520px] text-lg text-tint">
-            Sign in with GitHub or Google. Your first search takes less than a minute.
+            <SignedOutOnly>Sign in with GitHub or Google. </SignedOutOnly>Your first search takes less than a minute.
           </p>
           <div className="mt-8 flex flex-wrap justify-center gap-3">
             <AuthButton

@@ -1,8 +1,10 @@
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md";
 
+// Colours ease over 150ms, and a button gives a slight press when it can
+// be used.
 const BASE =
-  "inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border font-medium disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border font-medium transition-[background-color,border-color,color,transform] duration-150 not-disabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50";
 
 // Hover uses not-disabled rather than enabled, because links styled with
 // buttonClasses never match :enabled.

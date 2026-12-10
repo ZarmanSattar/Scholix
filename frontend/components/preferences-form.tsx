@@ -93,7 +93,13 @@ function selected(profile: Profile): Record<string, boolean> {
   );
 }
 
-const groupClass = "mb-4 text-[17px] font-semibold text-ink";
+// A fieldset drawn as a card. Its legend is the card title: floated so it
+// sits inside the padding, pulled out to the edges so its hairline spans
+// the card like CardHeader's, and cleared by the body that follows.
+const groupCardClass =
+  "h-full min-w-0 rounded-xl border border-line bg-card p-5";
+const groupClass =
+  "float-left -mx-5 -mt-5 mb-5 w-[calc(100%+2.5rem)] border-b border-line px-5 py-4 text-[17px] font-semibold text-ink";
 
 export default function PreferencesForm({
   apiBase,
@@ -238,7 +244,7 @@ export default function PreferencesForm({
   return (
     <form
       ref={form}
-      // Two columns from lg up need the card's full width.
+      // Two columns from lg up need the page's full width.
       className="max-w-xl lg:max-w-none"
       onSubmit={(event) => {
         event.preventDefault();
@@ -247,95 +253,106 @@ export default function PreferencesForm({
     >
       <div className="flex flex-col gap-6">
         {/* One column below lg; side by side from lg up. */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 lg:gap-10">
-          <fieldset className="flex min-w-0 flex-col gap-4">
+        <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-2">
+          <fieldset className={groupCardClass}>
             <legend className={groupClass}>About you</legend>
-            <label className="flex flex-col gap-1.5">
-              <span className={labelClass}>Academic role</span>
-              <input
-                type="text"
-                value={academicRole}
-                maxLength={MAX_ROLE}
-                placeholder="e.g. PhD student"
-                onChange={(event) => setAcademicRole(event.target.value)}
-                className={inputClass}
-                {...invalid("academic_role")}
-              />
-            </label>
+            <div className="clear-both flex flex-col gap-4">
+              <label className="flex flex-col gap-1.5">
+                <span className={labelClass}>Academic role</span>
+                <input
+                  type="text"
+                  value={academicRole}
+                  maxLength={MAX_ROLE}
+                  placeholder="e.g. PhD student"
+                  onChange={(event) => setAcademicRole(event.target.value)}
+                  className={inputClass}
+                  {...invalid("academic_role")}
+                />
+              </label>
 
-            <label className="flex flex-col gap-1.5">
-              <span className={labelClass}>Institution</span>
-              <input
-                type="text"
-                value={institution}
-                maxLength={MAX_INSTITUTION}
-                placeholder="e.g. COMSATS University Islamabad"
-                onChange={(event) => setInstitution(event.target.value)}
-                className={inputClass}
-                {...invalid("institution")}
-              />
-            </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={labelClass}>Institution</span>
+                <input
+                  type="text"
+                  value={institution}
+                  maxLength={MAX_INSTITUTION}
+                  placeholder="e.g. COMSATS University Islamabad"
+                  onChange={(event) => setInstitution(event.target.value)}
+                  className={inputClass}
+                  {...invalid("institution")}
+                />
+              </label>
 
-            <label className="flex flex-col gap-1.5">
-              <span className={labelClass}>Research interests</span>
-              <input
-                type="text"
-                value={interests}
-                placeholder="e.g. graph neural networks"
-                onChange={(event) => setInterests(event.target.value)}
-                className={inputClass}
-                {...invalid("research_interests")}
-              />
-              <span className={hintClass}>
-                Separate with commas. At most {MAX_INTERESTS}, each up to{" "}
-                {MAX_INTEREST} characters.
-              </span>
-            </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={labelClass}>Research interests</span>
+                <input
+                  type="text"
+                  value={interests}
+                  placeholder="e.g. graph neural networks"
+                  onChange={(event) => setInterests(event.target.value)}
+                  className={inputClass}
+                  {...invalid("research_interests")}
+                />
+                <span className={hintClass}>
+                  Separate with commas. At most {MAX_INTERESTS}, each up to{" "}
+                  {MAX_INTEREST} characters.
+                </span>
+              </label>
 
-            <label className="flex flex-col gap-1.5">
-              <span className={labelClass}>Citation style</span>
-              <select
-                value={citationStyle}
-                onChange={(event) => setCitationStyle(event.target.value)}
-                className={selectClass}
-                {...invalid("citation_style")}
-              >
-                {CITATION_STYLES.map((style) => (
-                  <option key={style} value={style}>
-                    {style}
-                  </option>
-                ))}
-              </select>
-            </label>
-
+              <label className="flex flex-col gap-1.5">
+                <span className={labelClass}>Citation style</span>
+                <select
+                  value={citationStyle}
+                  onChange={(event) => setCitationStyle(event.target.value)}
+                  className={selectClass}
+                  {...invalid("citation_style")}
+                >
+                  {CITATION_STYLES.map((style) => (
+                    <option key={style} value={style}>
+                      {style}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           </fieldset>
 
-          <fieldset className="flex min-w-0 flex-col gap-2">
+          <fieldset className={groupCardClass}>
             <legend className={groupClass}>Search sources</legend>
-            {SOURCES.map((source) => (
-              <label key={source.value} className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={sources[source.value]}
-                  onChange={(event) =>
-                    setSources((current) => ({
-                      ...current,
-                      [source.value]: event.target.checked,
-                    }))
-                  }
-                  className={checkboxClass}
-                  {...invalid("enabled_sources")}
+            <div className="clear-both flex flex-col gap-2">
+              {SOURCES.map((source) => (
+                // The whole row ticks the box; a ticked row is tinted.
+                <label
+                  key={source.value}
+                  className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border px-3 transition-colors duration-150 ${
+                    sources[source.value]
+                      ? "border-primary bg-tint/40"
+                      : "border-line hover:bg-page"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={sources[source.value]}
+                    onChange={(event) =>
+                      setSources((current) => ({
+                        ...current,
+                        [source.value]: event.target.checked,
+                      }))
+                    }
+                    className={checkboxClass}
+                    {...invalid("enabled_sources")}
+                  />
+                  <span>{source.label}</span>
+                </label>
+              ))}
+              <span className={hintClass}>Queries go only to enabled sources.</span>
+              {noneEnabled && (
+                <Notice
+                  tone="warning"
+                  message="No sources are enabled, so searches will return nothing."
                 />
-                <span>{source.label}</span>
-              </label>
-            ))}
-            <span className={hintClass}>Queries go only to enabled sources.</span>
-            {noneEnabled && (
-              <Notice
-                tone="warning"
-                message="No sources are enabled, so searches will return nothing."
-              />
-            )}
+              )}
+            </div>
           </fieldset>
         </div>
 

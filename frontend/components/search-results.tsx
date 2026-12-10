@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
+import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { moveFocus } from "@/lib/focus";
 import { venueName } from "@/lib/text";
@@ -450,7 +451,7 @@ function CardTop({
             <Button
               // Never a submit button: saving must not start a search.
               type="button"
-              variant="primary"
+              variant="secondary"
               // Full width on a phone, its own width from 640px up; 44px
               // tall either way.
               className="w-full sm:w-auto"
@@ -460,6 +461,23 @@ function CardTop({
               }}
               disabled={busy}
             >
+              {/* The plus gives way to a spinner while saving. */}
+              {busy ? (
+                <Spinner />
+              ) : (
+                <svg
+                  aria-hidden="true"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              )}
               {busy ? "Saving…" : "Save"}
             </Button>
           )}
@@ -474,27 +492,32 @@ function CardTop({
   );
 }
 
-function Chip({ children }: { children: React.ReactNode }) {
-  return (
-    <li className="rounded-full border border-line-strong px-2.5 py-0.5 text-[13px] text-muted">
-      {children}
-    </li>
-  );
+/**
+ * The fade-up delay for the item at this place in a list: 40ms apart for
+ * the first six, none after that, so a long list does not crawl in.
+ */
+export function arrivalStyle(index: number): React.CSSProperties {
+  return {
+    "--app-delay": `${index < 6 ? index * 40 : 0}ms`,
+  } as React.CSSProperties;
 }
 
 function ResultCard({
   paper,
   save,
   relevance,
+  index,
 }: {
   paper: Paper;
   save?: SaveControl;
   relevance?: RelevanceInfo;
+  index: number;
 }) {
   const link = safeUrl(paper.url);
   const pdf = safeUrl(paper.pdf_url);
   const citations = citationWords(paper);
-  const chips = [
+  // Shown as one plain line, joined with " · ".
+  const meta = [
     kindWords(paper.kinds),
     fieldWords(paper.field_tags),
     languageWords(paper.language),
@@ -503,7 +526,7 @@ function ResultCard({
       : paper.open_access
         ? "Open access"
         : "Not open access",
-  ].filter((chip) => chip !== null);
+  ].filter((part): part is string => part !== null && part !== "");
 
   const title = (
     // Focusable from code only, so "Show more" can bring the keyboard to
@@ -523,7 +546,7 @@ function ResultCard({
   );
 
   return (
-    <li>
+    <li className="app-fade-up" style={arrivalStyle(index)}>
       <Card className="flex flex-col gap-2 p-5">
         {save !== undefined ? (
           <CardTop paper={paper} save={save} title={title} />
@@ -535,12 +558,8 @@ function ResultCard({
 
         <YearVenue year={paper.year} venue={paper.venue} />
 
-        {chips.length > 0 && (
-          <ul className="flex flex-wrap gap-2">
-            {chips.map((chip) => (
-              <Chip key={chip}>{chip}</Chip>
-            ))}
-          </ul>
+        {meta.length > 0 && (
+          <p className="text-sm text-muted">{meta.join(" · ")}</p>
         )}
 
         {(citations !== null || pdf) && (
@@ -560,7 +579,7 @@ function ResultCard({
 
         <Abstract text={paper.abstract} />
 
-        <p className="text-sm">
+        <p className="text-sm text-muted">
           Found in:{" "}
           {foundInLinks(paper.sources).map((entry, index) => (
             <span key={entry.key}>
@@ -623,9 +642,10 @@ export function ResultList({
 
   return (
     <ul ref={list} className="flex flex-col gap-4">
-      {results.map((paper) => (
+      {results.map((paper, index) => (
         <ResultCard
           key={paper.id}
+          index={index}
           paper={paper}
           save={save}
           relevance={relevance?.get(paper.id)}

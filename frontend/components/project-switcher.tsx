@@ -37,7 +37,15 @@ function Icon({ path, className = "" }: { path: string; className?: string }) {
 }
 
 /** Creates a project. Also used by the Library's first-project card. */
-export function ProjectCreateForm({ onCreated }: { onCreated?: () => void }) {
+export function ProjectCreateForm({
+  onCreated,
+  // Secondary in the project popover; primary where it is the page's
+  // only action, as on the Library's first-project card.
+  variant = "primary",
+}: {
+  onCreated?: () => void;
+  variant?: "primary" | "secondary";
+}) {
   const { createProject } = useProjects();
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -79,7 +87,7 @@ export function ProjectCreateForm({ onCreated }: { onCreated?: () => void }) {
         />
       </label>
       <div>
-        <Button type="submit" variant="primary" disabled={creating}>
+        <Button type="submit" variant={variant} disabled={creating}>
           {creating ? "Creating…" : "Create"}
         </Button>
       </div>
@@ -172,8 +180,8 @@ function ProjectRow({
           type="button"
           aria-current={isActive ? "true" : undefined}
           onClick={onChoose}
-          className={`flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-ink hover:bg-page ${
-            isActive ? "font-semibold" : ""
+          className={`flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-ink transition-colors duration-150 ${
+            isActive ? "bg-tint/40 font-semibold" : "hover:bg-page"
           }`}
         >
           <span className="min-w-0 break-words">{project.name}</span>
@@ -374,14 +382,22 @@ export default function ProjectSwitcher() {
             <span className="truncate font-semibold">{active?.name}</span>
           </>
         )}
-        <Icon path={CHEVRON} className="text-muted" />
+        {/* Points up while the list is open. */}
+        <Icon
+          path={CHEVRON}
+          className={`text-muted transition-transform duration-150 ${
+            open ? "rotate-180" : ""
+          }`}
+        />
       </button>
 
       {/* Always present, so aria-controls has something to point at. */}
       <div
         id={panelId}
         hidden={!open}
-        className="absolute top-full left-0 z-40 mt-2 max-h-[calc(100dvh-5rem)] w-80 max-w-[90vw] overflow-y-auto rounded-xl border border-line bg-card p-3 shadow-lg"
+        // Opens with a small pop from its top-left corner. The animation
+        // replays each time `hidden` comes off; closing hides it at once.
+        className="app-pop absolute top-full left-0 z-40 mt-2 max-h-[calc(100dvh-5rem)] w-80 max-w-[90vw] origin-top-left overflow-y-auto rounded-xl border border-line bg-card p-3 shadow-lg"
       >
         {open && status === "loading" && (
           <p role="status" className="text-muted">
@@ -422,8 +438,8 @@ export default function ProjectSwitcher() {
               </div>
             )}
             <div className="p-1">
-              <p className="mb-2 font-semibold text-ink">New project</p>
-              <ProjectCreateForm onCreated={closeAfterWrite} />
+              <p className="mb-2 text-sm font-medium text-muted">New project</p>
+              <ProjectCreateForm onCreated={closeAfterWrite} variant="secondary" />
             </div>
           </>
         )}

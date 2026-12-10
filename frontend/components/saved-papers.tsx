@@ -2,11 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { authorLine, YearVenue } from "@/components/search-results";
+import {
+  arrivalStyle,
+  authorLine,
+  YearVenue,
+} from "@/components/search-results";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { inputClass, labelClass, selectClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { moveFocus } from "@/lib/focus";
 import {
@@ -376,7 +381,10 @@ function FilterTab({
       type="button"
       aria-pressed={pressed}
       onClick={onPress}
-      className={`cursor-pointer rounded-full border px-3 py-1.5 text-sm ${
+      // The pill is about 32px tall. The empty ::before reaches 6px above
+      // and below it, making the tap area 44px without moving anything:
+      // it is absolutely placed, so it takes no room in the row.
+      className={`relative cursor-pointer rounded-full border px-3 py-1.5 text-sm transition-colors duration-150 before:absolute before:inset-x-0 before:-inset-y-1.5 ${
         pressed
           ? "border-primary bg-tint text-ink"
           : "border-line bg-card text-muted hover:bg-page"
@@ -512,9 +520,41 @@ export default function SavedPapers({
   return (
     <>
       {papers === null && error === null && (
-        <p role="status" className="text-muted">
-          Loading saved papers…
-        </p>
+        // Shaped like the card below: the toolbar, then three paper rows.
+        <Card role="status">
+          <span className="sr-only">Loading saved papers…</span>
+          <div className="flex flex-col gap-5 border-b border-line px-5 py-4">
+            <div className="flex flex-wrap gap-2">
+              <Skeleton className="h-8 w-16 rounded-full" />
+              <Skeleton className="h-8 w-20 rounded-full" />
+              <Skeleton className="h-8 w-24 rounded-full" />
+              <Skeleton className="h-8 w-20 rounded-full" />
+            </div>
+            <div className="flex flex-wrap items-end gap-4">
+              <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1.5">
+                <Skeleton className="h-4 w-32" />
+                <Skeleton className="h-11 w-full rounded-lg" />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Skeleton className="h-4 w-14" />
+                <Skeleton className="h-11 w-44 rounded-lg" />
+              </div>
+            </div>
+          </div>
+          {[0, 1, 2].map((row) => (
+            <div
+              key={row}
+              className="flex flex-col gap-3 border-b border-line px-5 py-4 last:border-b-0 md:flex-row md:items-start md:justify-between md:gap-6"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-2">
+                <Skeleton className="h-5 w-3/4" />
+                <Skeleton className="h-4 w-1/2" />
+                <Skeleton className="h-4 w-1/3" />
+              </div>
+              <Skeleton className="h-6 w-28 rounded-full" />
+            </div>
+          ))}
+        </Card>
       )}
 
       {error !== null && (
@@ -546,11 +586,27 @@ export default function SavedPapers({
             </h2>
 
             {rows.length === 0 && (
-              <div className="flex flex-col items-start gap-4 p-5">
-                <p>
-                  No papers in this project yet. Find some and save them
-                  here.
-                </p>
+              <div className="app-fade-up flex flex-col items-center gap-3 px-5 py-10 text-center">
+                <span className="flex size-10 items-center justify-center rounded-full bg-tint text-primary">
+                  <svg
+                    aria-hidden="true"
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z" />
+                    <path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z" />
+                  </svg>
+                </span>
+                <h3 className="text-[17px] font-semibold text-ink">
+                  No papers in this project yet
+                </h3>
+                <p className="text-muted">Find papers and save them here.</p>
                 <Link href="/search" className={buttonClasses("primary")}>
                   Find papers
                 </Link>
@@ -558,7 +614,7 @@ export default function SavedPapers({
             )}
 
             {rows.length > 0 && (
-              <div className="flex flex-col gap-3 border-b border-line px-5 py-4">
+              <div className="flex flex-col gap-5 border-b border-line px-5 py-4">
                 {/* Each tab shows only its papers; pressing the chosen one
                     again goes back to all of them. */}
                 <div className="flex flex-wrap gap-2">
@@ -574,7 +630,7 @@ export default function SavedPapers({
                     />
                   ))}
                 </div>
-                <div className="flex flex-wrap items-end gap-3">
+                <div className="flex flex-wrap items-end gap-4">
                   <label className="flex min-w-0 flex-1 basis-60 flex-col gap-1.5">
                     <span className={labelClass}>Search your papers</span>
                     <input
@@ -603,7 +659,7 @@ export default function SavedPapers({
                   {/* Said aloud as the list narrows, since typing gives no
                       other sign of it. */}
                   <p
-                    className="ml-auto pb-2 text-sm text-muted"
+                    className="ml-auto pb-2 pl-2 text-sm whitespace-nowrap text-muted"
                     aria-live="polite"
                   >
                     {narrowed
@@ -633,10 +689,11 @@ export default function SavedPapers({
 
             {visible.length > 0 && (
               <ul ref={list} className="divide-y divide-line">
-                {visible.map((paper) => (
+                {visible.map((paper, index) => (
                   <li
                     key={paper.id}
-                    className="flex flex-col gap-3 px-5 py-4 hover:bg-page"
+                    style={arrivalStyle(index)}
+                    className="app-fade-up flex flex-col gap-3 px-5 py-4 transition-colors duration-150 hover:bg-page"
                   >
                     <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-6">
                       <div className="flex min-w-0 flex-col gap-1">

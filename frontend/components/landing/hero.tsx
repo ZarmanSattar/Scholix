@@ -1,4 +1,4 @@
-import AuthButton from "./auth-button";
+import AuthButton, { SignedOutOnly } from "./auth-button";
 import { FloatingCards, HeroMock, HeroTilt } from "./hero-preview";
 import { BTN_GHOST, BTN_PRIMARY } from "./shared";
 
@@ -47,7 +47,7 @@ export default function Hero() {
         </div>
 
         <p className="landing-up [--landing-delay:0.3s] mt-[18px] text-sm text-muted">
-          Sign in with GitHub or Google · Your search leaves your computer only after you agree
+          <SignedOutOnly>Sign in with GitHub or Google · </SignedOutOnly>Your search leaves your computer only after you agree
         </p>
 
         <div aria-hidden="true" className="relative mt-16 perspective-[1600px]">

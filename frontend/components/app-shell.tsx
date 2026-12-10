@@ -1,8 +1,7 @@
 import { Suspense } from "react";
-import { UserButton } from "@clerk/nextjs";
 import { auth } from "@clerk/nextjs/server";
 import AccountGate from "@/components/account-gate";
-import AfterHydration from "@/components/after-hydration";
+import AccountMenu from "@/components/account-menu";
 import ProjectSwitcher from "@/components/project-switcher";
 import LandingPage from "@/components/landing/landing-page";
 import ProjectsProvider from "@/components/projects-provider";
@@ -11,10 +10,8 @@ import SideNav, { TabBar } from "@/components/side-nav";
 import ThemeToggle from "@/components/theme-toggle";
 
 /*
- * Clerk's UserButton renders nothing on the server but reads
- * clerk.loaded while rendering, so it can produce markup the server
- * never sent. Holding it back with AfterHydration until hydration keeps
- * the first client render identical to the server's.
+ * The account button is AccountMenu, which holds Clerk's UserButton back
+ * until hydration so the first client render matches the server's.
  */
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
@@ -64,8 +61,12 @@ function LogoMark({ onDark = false }: { onDark?: boolean }) {
     >
       {onDark ? (
         <g transform="translate(16,16) scale(1.45) translate(-16,-15.4)">
-          <path d={LEFT_PAGE} fill="#FFFFFF" />
-          <path d={RIGHT_PAGE} fill="#DCE7F2" />
+          <path d={LEFT_PAGE} fill="#FFFFFF" transform="translate(0.35 0)" />
+          <path
+            d={RIGHT_PAGE}
+            fill="#DCE7F2"
+            transform="translate(-0.35 0)"
+          />
           {lines}
         </g>
       ) : (
@@ -118,11 +119,7 @@ function SignedIn({ children }: { children: React.ReactNode }) {
             <span className="flex md:hidden">
               <ThemeToggle variant="bar" />
             </span>
-            <Suspense>
-              <AfterHydration>
-                <UserButton />
-              </AfterHydration>
-            </Suspense>
+            <AccountMenu />
           </header>
 
           {/* Room at the bottom on a phone, so the tab bar never covers

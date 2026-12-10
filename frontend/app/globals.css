@@ -397,3 +397,71 @@ html:has(.landing-root) {
     display: none;
   }
 }
+
+/* ------------------------------------------------------------------
+ * Signed-in app. Everything here is prefixed "app-". Motion is only
+ * feedback and waiting states: a spinner, an indeterminate bar and a
+ * pulsing dot. Colours come from the tokens, so dark mode follows.
+ * ------------------------------------------------------------------ */
+
+@keyframes app-spin {
+  to { transform: rotate(360deg); }
+}
+/* A segment 35% wide, travelling from just off the left edge to just
+   off the right edge of its track. */
+@keyframes app-bar {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(286%); }
+}
+@keyframes app-pulse-dot {
+  50% { opacity: 0.4; }
+}
+/* Content arriving. Only the 0% step hides or moves anything; the
+   classes below never do, so with animations off (reduced motion) the
+   element is simply shown as it is. */
+@keyframes app-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes app-pop {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.app-spin {
+  animation: app-spin 700ms linear infinite;
+}
+.app-bar {
+  width: 35%;
+  animation: app-bar 1.5s ease-in-out infinite;
+}
+.app-pulse-dot {
+  animation: app-pulse-dot 1.4s ease-in-out infinite;
+}
+/* Staggered with --app-delay, set per element like --landing-delay.
+   Fill mode "both" rather than "forwards": during a delay, "forwards"
+   would show the element at full opacity and then blink it out when the
+   animation starts. "both" holds the 0% step through the delay instead,
+   and it is still only the keyframe doing the hiding. */
+.app-fade-up {
+  animation: app-fade-up 240ms ease-out var(--app-delay, 0s) both;
+}
+.app-pop {
+  animation: app-pop 150ms ease-out var(--app-delay, 0s) both;
+}
+
+/* The landing page has its own block above; this one covers everything
+   outside it, so the two never style the same element. Switched off,
+   the spinner stays a still ring, the bar a still segment at the start
+   of its track and the dot a solid dot: nothing disappears. */
+@media (prefers-reduced-motion: reduce) {
+  :not(.landing-root, .landing-root *),
+  :not(.landing-root, .landing-root *)::before,
+  :not(.landing-root, .landing-root *)::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .app-bar {
+    transform: none;
+  }
+}

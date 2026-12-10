@@ -5,6 +5,7 @@ import { useAuth } from "@clerk/nextjs";
 import { DeleteAccountForm } from "@/components/account-deletion";
 import { useAccountGate } from "@/components/account-gate";
 import PrivacyPanel from "@/components/privacy-panel";
+import { arrivalStyle } from "@/components/search-results";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Page } from "@/components/ui/page";
 import { PageHeader } from "@/components/ui/page-header";
@@ -57,15 +58,23 @@ export default function PrivacyView() {
         description="Export everything Scholix stores about you, or delete your account."
       />
 
-      <Card as="section">
+      <Card as="section" className="app-fade-up">
         <CardHeader title="Export your data" />
         <div className="p-5">
           <PrivacyPanel key={userId} apiBase={API} />
         </div>
       </Card>
 
-      <Card as="section">
-        <CardHeader title="Delete your account" />
+      {/* The danger zone: a red-tinted border and title. The important
+          mark beats Card's own border colour. */}
+      <Card
+        as="section"
+        className="app-fade-up border-danger-dot/40!"
+        style={arrivalStyle(1)}
+      >
+        <CardHeader
+          title={<span className="text-danger-text">Delete your account</span>}
+        />
         <div className="p-5">
           <DeleteAccountForm
             key={userId}

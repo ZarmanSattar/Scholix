@@ -106,7 +106,7 @@ export default function SideNav() {
               <Link
                 href={href}
                 aria-current={active ? "page" : undefined}
-                className={`flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] font-medium ${
+                className={`flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] font-medium transition-colors duration-150 ${
                   active ? "bg-primary text-white" : "text-nav hover:bg-white/10"
                 }`}
               >
@@ -117,6 +117,20 @@ export default function SideNav() {
           );
         })}
       </ul>
+      {/* The landing page, which shows whoever is signed in. Sidebar only:
+          it is not in NAV_ITEMS, so the phone tab bar leaves it out. No
+          aria-current, since /welcome is not a page inside the app. */}
+      <Link
+        href="/welcome"
+        className="mt-1 flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] font-medium text-nav transition-colors duration-150 hover:bg-white/10"
+      >
+        <Icon>
+          <circle cx="12" cy="12" r="10" />
+          <path d="M12 16v-4" />
+          <path d="M12 8h.01" />
+        </Icon>
+        About Scholix
+      </Link>
       {/* Under Preferences and Privacy. SideNav is only used in the
           sidebar, from md up; the phone bar has its own toggle. */}
       <div className="mt-1 hidden md:block">
@@ -147,14 +161,14 @@ export function TabBar() {
               <Link
                 href={href}
                 aria-current={active ? "page" : undefined}
-                className={`flex min-h-14 flex-col items-center justify-center gap-1 px-1 text-xs font-medium ${
+                className={`flex min-h-14 flex-col items-center justify-center gap-1 px-1 text-xs font-medium transition-colors duration-150 ${
                   active ? "text-primary" : "text-muted hover:text-ink"
                 }`}
               >
                 {/* The pill behind the icon marks the current page without
                     relying on colour alone. */}
                 <span
-                  className={`flex h-7 w-12 items-center justify-center rounded-full ${
+                  className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors duration-150 ${
                     active ? "bg-tint" : ""
                   }`}
                 >

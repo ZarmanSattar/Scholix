@@ -11,7 +11,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { hintClass, labelClass } from "@/components/ui/field";
+import { hintClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import {
   CANCELLED,
@@ -73,6 +73,8 @@ export default function PaperUpload({
   const bearer = useBearer();
 
   const [chosen, setChosen] = useState<File | null>(null);
+  // True while a file is dragged over the drop zone.
+  const [dragging, setDragging] = useState(false);
   const [chooseProblem, setChooseProblem] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [acting, setActing] = useState(false);
@@ -281,15 +283,57 @@ export default function PaperUpload({
 
       <p className={hintClass}>{LIMITS}</p>
 
-      <label className="flex flex-col gap-1.5">
-        <span className={labelClass}>Choose a PDF to attach</span>
+      {/* A drop zone. The real file input stays inside it, hidden from
+          sight but still reached with the keyboard. */}
+      <label
+        className={`flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 border-dashed px-4 py-6 text-center focus-within:ring-2 focus-within:ring-primary hover:border-primary ${
+          dragging ? "border-primary bg-tint/40" : "border-line-strong bg-page"
+        }`}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          if (!busy && !working) {
+            choose(event.dataTransfer.files?.[0] ?? null);
+          }
+        }}
+      >
+        <svg
+          aria-hidden="true"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="text-muted"
+        >
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <path d="M17 8l-5-5-5 5" />
+          <path d="M12 3v12" />
+        </svg>
+        <span className="font-medium text-ink">Choose a PDF</span>
+        {chosen !== null ? (
+          <span className="min-w-0 max-w-full text-sm break-words">
+            {chosen.name}
+          </span>
+        ) : (
+          <span className="text-sm text-muted">or drop it here</span>
+        )}
         <input
           ref={fileInput}
           type="file"
           accept="application/pdf,.pdf"
           disabled={busy || working}
           onChange={(event) => choose(event.target.files?.[0] ?? null)}
-          className="w-full text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border file:border-solid file:border-line-strong file:bg-card file:px-4 file:py-2 file:font-medium file:text-ink hover:file:bg-page disabled:opacity-50"
+          aria-label="Choose a PDF to attach"
+          className="sr-only"
         />
       </label>
 
@@ -307,9 +351,6 @@ export default function PaperUpload({
         >
           {uploading ? "Sending…" : hasPdf ? "Replace PDF" : "Attach PDF"}
         </Button>
-        {chosen !== null && (
-          <span className="min-w-0 text-sm break-words">{chosen.name}</span>
-        )}
       </div>
 
       {note !== null && <Notice tone="info" message={note} />}

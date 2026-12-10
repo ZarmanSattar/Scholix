@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 import AppShell from "@/components/app-shell";
+import { CLERK_APPEARANCE } from "@/components/clerk-appearance";
 import "./globals.css";
 
 const inter = Inter({
@@ -52,7 +53,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
       <body className="flex min-h-full flex-col">
-        <ClerkProvider appearance={{ variables: { colorPrimary: "#1C4D8D" } }}>
+        <ClerkProvider appearance={CLERK_APPEARANCE}>
           <AppShell>{children}</AppShell>
         </ClerkProvider>
       </body>

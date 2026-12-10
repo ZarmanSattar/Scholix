@@ -114,12 +114,15 @@ export default function ThemeToggle({
   const icons = (
     <>
       {/* Moon in light (what a click turns on), sun in dark. Chosen from
-          the attribute, so the right one shows from the first paint. */}
-      <span className="flex [[data-theme=dark]_&]:hidden">
-        <MoonIcon />
-      </span>
-      <span className="hidden [[data-theme=dark]_&]:flex">
-        <SunIcon />
+          the attribute, so the right one shows from the first paint. Both
+          share one cell and crossfade over 150ms. */}
+      <span className="grid shrink-0">
+        <span className="col-start-1 row-start-1 flex transition-opacity duration-150 [[data-theme=dark]_&]:opacity-0">
+          <MoonIcon />
+        </span>
+        <span className="col-start-1 row-start-1 flex opacity-0 transition-opacity duration-150 [[data-theme=dark]_&]:opacity-100">
+          <SunIcon />
+        </span>
       </span>
     </>
   );

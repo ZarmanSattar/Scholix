@@ -47,6 +47,7 @@ import {
   selectClass,
 } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { Spinner } from "@/components/ui/spinner";
 import {
   SERVICE_DOWN,
   SIGN_IN_FAILED,
@@ -199,8 +200,10 @@ type ModelState = {
 
 /** One half of the sort control. */
 function sortClass(chosen: boolean): string {
-  return `min-h-11 cursor-pointer rounded-md px-4 text-sm font-medium ${
-    chosen ? "bg-primary text-white" : "text-ink hover:bg-tint"
+  return `min-h-11 cursor-pointer rounded-full border px-4 text-sm font-medium transition-colors duration-150 ${
+    chosen
+      ? "border-primary bg-tint text-ink"
+      : "border-line bg-card text-ink hover:bg-tint/40"
   }`;
 }
 
@@ -1490,98 +1493,141 @@ export default function SearchPanel({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={trimmed === "" || busy || checked.filters === null}
-            >
-              {busy ? "Searching…" : "Search"}
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setFiltersOpen((open) => !open)}
-              aria-expanded={filtersOpen}
-            >
-              {filtersOpen ? "Hide filters" : "Filters"}
-              {/* While the panel is closed the chip beside this button
-                  says the same, so it is not repeated here. */}
-              {filtersOpen && filterCount !== null && filterCount > 0 && (
-                <span className="rounded-full bg-tint px-2 py-0.5 text-[13px] text-ink">
-                  {filterCount} on
-                </span>
-              )}
-              {checked.filters === null && " (check values)"}
-            </Button>
-            {!filtersOpen && filterCount !== null && filterCount > 0 && (
-              // 44px tall to tap; the pill inside is what shows.
-              <button
-                type="button"
-                onClick={() => {
-                  focusPanelRef.current = true;
-                  setFiltersOpen(true);
-                }}
-                className="group inline-flex min-h-11 cursor-pointer items-center rounded-full"
+          {/* Search, Filters and Clear, with the subqueries box at the far
+              end; it wraps below on a phone. */}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={trimmed === "" || busy || checked.filters === null}
               >
-                <span className="rounded-full bg-tint px-3 py-1 text-sm font-medium text-ink group-hover:underline">
-                  {activeWords(filterCount)}
-                </span>
-              </button>
-            )}
-            {(reply !== null || query !== "") && (
+                {busy && <Spinner />}
+                {busy ? "Searching…" : "Search"}
+              </Button>
               <Button
                 type="button"
-                variant="ghost"
-                aria-label="Clear the search and its results"
-                onClick={clearSearch}
+                variant="secondary"
+                onClick={() => setFiltersOpen((open) => !open)}
+                aria-expanded={filtersOpen}
               >
-                Clear
+                {filtersOpen ? "Hide filters" : "Filters"}
+                {/* While the panel is closed the chip beside this button
+                    says the same, so it is not repeated here. */}
+                {filtersOpen && filterCount !== null && filterCount > 0 && (
+                  <span className="rounded-full bg-tint px-2 py-0.5 text-[13px] text-ink">
+                    {filterCount} on
+                  </span>
+                )}
+                {checked.filters === null && " (check values)"}
               </Button>
-            )}
-          </div>
+              {!filtersOpen && filterCount !== null && filterCount > 0 && (
+                // 44px tall to tap; the pill inside is what shows.
+                <button
+                  type="button"
+                  onClick={() => {
+                    focusPanelRef.current = true;
+                    setFiltersOpen(true);
+                  }}
+                  className="group inline-flex min-h-11 cursor-pointer items-center rounded-full"
+                >
+                  <span className="rounded-full bg-tint px-3 py-1 text-sm font-medium text-ink group-hover:underline">
+                    {activeWords(filterCount)}
+                  </span>
+                </button>
+              )}
+              {(reply !== null || query !== "") && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  aria-label="Clear the search and its results"
+                  onClick={clearSearch}
+                >
+                  Clear
+                </Button>
+              )}
+            </div>
 
-          {/* 44px tall, and every part of the row ticks the box. */}
-          <label className="flex min-h-11 w-fit cursor-pointer items-center gap-2 pr-2">
-            <input
-              type="checkbox"
-              checked={decomposeOn}
-              onChange={(event) => setDecompose(userId, event.target.checked)}
-              className={checkboxClass}
-            />
-            <span>Break my query into subqueries</span>
-          </label>
+            {/* 44px tall, and every part of the row ticks the box. */}
+            <label className="flex min-h-11 w-fit sm:ml-auto cursor-pointer items-center gap-2 pr-2">
+              <input
+                type="checkbox"
+                checked={decomposeOn}
+                onChange={(event) => setDecompose(userId, event.target.checked)}
+                className={checkboxClass}
+              />
+              <span>Break my query into subqueries</span>
+            </label>
+          </div>
 
           {account === null && <p className={hintClass}>Loading your sources…</p>}
 
-          {enabled.length > 0 && (
-            <p className={hintClass}>
-              Your search text is sent to: {listNames(enabled)}.
-              {relatedActive && (
-                <>
-                  {" "}
-                  With subqueries on, up to three related queries written by a
-                  model on this computer are also sent to{" "}
-                  {listNames(relatedEnabled)}.
-                </>
+          {/* One quiet footer for where the search goes and the model. */}
+          {(enabled.length > 0 || modelState !== null) && (
+            <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-line pt-3 text-sm text-muted">
+              {enabled.length > 0 && (
+                <p className={hintClass}>
+                  Your search text is sent to: {listNames(enabled)}.
+                  {relatedActive && (
+                    <>
+                      {" "}
+                      With subqueries on, up to three related queries written by a
+                      model on this computer are also sent to{" "}
+                      {listNames(relatedEnabled)}.
+                    </>
+                  )}
+                </p>
               )}
-            </p>
-          )}
 
-          {modelState !== null && (
-            <p className={hintClass}>
-              Query model:{" "}
-              {modelState.state === "ready"
-                ? "ready"
-                : modelState.state === "unavailable"
-                  ? "not available, so searches use your original query only"
-                  : modelState.state}
-              {modelState.load_seconds !== null &&
-                ` · first load took ${modelState.load_seconds.toFixed(1)}s`}
-            </p>
+              {modelState !== null && (
+                <p className={hintClass}>
+                  Query model:{" "}
+                  {modelState.state === "ready"
+                    ? "ready"
+                    : modelState.state === "unavailable"
+                      ? "not available, so searches use your original query only"
+                      : modelState.state}
+                  {modelState.load_seconds !== null &&
+                    ` · first load took ${modelState.load_seconds.toFixed(1)}s`}
+                </p>
+              )}
+            </div>
           )}
         </form>
       </Card>
+
+      {/* Before anything has been searched. Nothing is sent from here. */}
+      {reply === null &&
+        query === "" &&
+        phase.kind === "idle" &&
+        account?.kind === "ready" &&
+        searchError === null && (
+          <Card className="flex flex-col items-center gap-2 px-5 py-10 text-center">
+            <svg
+              aria-hidden="true"
+              width="28"
+              height="28"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              className="text-primary"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-4-4" />
+            </svg>
+            <h2 className="text-[17px] font-semibold text-ink">
+              Find papers across your sources
+            </h2>
+            {enabled.length > 0 && (
+              <p className="max-w-[60ch] text-muted">
+                Type a topic, a title or an author, then press Search. Results
+                from {listNames(enabled)} are merged into one list.
+              </p>
+            )}
+          </Card>
+        )}
 
       {/* What pressing Search did, right where the button is: the agreement
           box, the searching message and any error. Putting these above the
@@ -1793,10 +1839,43 @@ export default function SearchPanel({
           <HiddenSummary hidden={reply.hidden} />
 
           <div className="flex flex-col items-start gap-2">
-            <p>
-              {reply.results.length}{" "}
-              {reply.results.length === 1 ? "paper" : "papers"}
-            </p>
+            {/* The count on the left, the sort toggle on the right; they
+                stack on a phone. */}
+            <div className="flex w-full flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <p>
+                {reply.results.length}{" "}
+                {reply.results.length === 1 ? "paper" : "papers"}
+              </p>
+
+              {rankState.state === "ready" && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    aria-pressed={sorted}
+                    onClick={() => {
+                      setSortedFor(rankSignature);
+                      setShownCount(PAGE_SIZE);
+                      setFocusRequest(null);
+                    }}
+                    className={sortClass(sorted)}
+                  >
+                    Sort by relevance
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!sorted}
+                    onClick={() => {
+                      setSortedFor(null);
+                      setShownCount(PAGE_SIZE);
+                      setFocusRequest(null);
+                    }}
+                    className={sortClass(!sorted)}
+                  >
+                    Original order
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* Nothing is reordered until the reader asks for it. */}
             {rankState.state === "working" && (
@@ -1808,35 +1887,6 @@ export default function SearchPanel({
                 {rankState.done + reply.results.length - rankState.total} of{" "}
                 {reply.results.length}
               </p>
-            )}
-
-            {rankState.state === "ready" && (
-              <div className="flex flex-wrap gap-1 rounded-lg bg-tint/50 p-1">
-                <button
-                  type="button"
-                  aria-pressed={sorted}
-                  onClick={() => {
-                    setSortedFor(rankSignature);
-                    setShownCount(PAGE_SIZE);
-                    setFocusRequest(null);
-                  }}
-                  className={sortClass(sorted)}
-                >
-                  Sort by relevance
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={!sorted}
-                  onClick={() => {
-                    setSortedFor(null);
-                    setShownCount(PAGE_SIZE);
-                    setFocusRequest(null);
-                  }}
-                  className={sortClass(!sorted)}
-                >
-                  Original order
-                </button>
-              </div>
             )}
 
             {rankState.state === "unavailable" && (

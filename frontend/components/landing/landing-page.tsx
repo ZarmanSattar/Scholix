@@ -18,17 +18,23 @@ const TITLE = "Scholix · AI research assistant";
 export default function LandingPage() {
   // Next writes the route's own title into <head> after this effect has
   // run, so the title is put back whenever anything in <head> changes it.
+  // `wanted` is the title the route itself asked for, which is put back
+  // when the landing page goes away.
   useEffect(() => {
     const previous = document.title;
+    let wanted: string | null = null;
     const hold = () => {
-      if (document.title !== TITLE) document.title = TITLE;
+      if (document.title !== TITLE) {
+        wanted = document.title;
+        document.title = TITLE;
+      }
     };
     hold();
     const observer = new MutationObserver(hold);
     observer.observe(document.head, { childList: true, subtree: true, characterData: true });
     return () => {
       observer.disconnect();
-      document.title = previous;
+      document.title = wanted ?? previous;
     };
   }, []);
 

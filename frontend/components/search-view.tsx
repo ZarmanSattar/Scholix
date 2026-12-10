@@ -12,7 +12,7 @@ export default function SearchView() {
 
   if (!isLoaded) {
     return (
-      <Page>
+      <Page wide>
         <p>Loading…</p>
       </Page>
     );
@@ -20,14 +20,14 @@ export default function SearchView() {
 
   if (!isSignedIn || !userId) {
     return (
-      <Page>
+      <Page wide>
         <p>Sign in to continue.</p>
       </Page>
     );
   }
 
   return (
-    <Page>
+    <Page wide>
       <PageHeader
         title="Search"
         description="Find papers across your enabled sources and save them to the current project."

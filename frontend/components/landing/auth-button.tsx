@@ -1,5 +1,8 @@
+"use client";
+
 import { Suspense } from "react";
-import { SignInButton, SignUpButton } from "@clerk/nextjs";
+import Link from "next/link";
+import { SignInButton, SignUpButton, useAuth } from "@clerk/nextjs";
 import AfterHydration from "@/components/after-hydration";
 import { HIDE_SWITCH_LINK } from "./clerk-appearance";
 
@@ -11,6 +14,10 @@ import { HIDE_SWITCH_LINK } from "./clerk-appearance";
  * has hydrated. Until then an invisible copy with the same classes and
  * label holds the slot at exactly the button's size, and the real button
  * is laid over it in the same grid cell, so nothing moves when it appears.
+ *
+ * Someone already signed in (seen on /welcome) gets no sign-in button at
+ * all, and an "Open Library" link in place of the sign-up button, styled
+ * with the same classes.
  */
 export default function AuthButton({
   action,
@@ -21,6 +28,17 @@ export default function AuthButton({
   className: string;
   children: string;
 }) {
+  const { isLoaded, isSignedIn } = useAuth();
+
+  if (isLoaded && isSignedIn === true) {
+    if (action === "sign-in") return null;
+    return (
+      <Link href="/" className={className}>
+        Open Library
+      </Link>
+    );
+  }
+
   const button = (
     <button type="button" className={`${className} col-start-1 row-start-1`}>
       {children}
@@ -38,11 +56,19 @@ export default function AuthButton({
       <Suspense>
         <AfterHydration>
           {action === "sign-in" ? (
-            <SignInButton mode="modal" appearance={HIDE_SWITCH_LINK}>
+            <SignInButton
+              mode="modal"
+              appearance={HIDE_SWITCH_LINK}
+              forceRedirectUrl="/"
+            >
               {button}
             </SignInButton>
           ) : (
-            <SignUpButton mode="modal" appearance={HIDE_SWITCH_LINK}>
+            <SignUpButton
+              mode="modal"
+              appearance={HIDE_SWITCH_LINK}
+              forceRedirectUrl="/"
+            >
               {button}
             </SignUpButton>
           )}
@@ -50,4 +76,11 @@ export default function AuthButton({
       </Suspense>
     </span>
   );
+}
+
+/** Shows its children only to visitors who are not signed in. */
+export function SignedOutOnly({ children }: { children: React.ReactNode }) {
+  const { isLoaded, isSignedIn } = useAuth();
+  if (isLoaded && isSignedIn === true) return null;
+  return <>{children}</>;
 }

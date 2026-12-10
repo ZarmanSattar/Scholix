@@ -99,10 +99,10 @@ function missingWords(name: string, mode: string | null): string {
 }
 
 const OUTDATED_WORDS = new Map<string, string>([
-  ["paper", "the PDF changed"],
-  ["parser", "the PDF reader was updated"],
-  ["prompt", "the summary instructions were updated"],
-  ["model", "the model changed"],
+  ["paper", "the PDF"],
+  ["parser", "the PDF reader"],
+  ["prompt", "the summary instructions"],
+  ["model", "the model"],
 ]);
 
 /** Why an out-of-date summary should be written again. */
@@ -110,11 +110,11 @@ function outdatedLine(summary: Summary): string {
   const reasons = textList(summary.outdated).flatMap(
     (reason) => OUTDATED_WORDS.get(reason) ?? [],
   );
-  return `${
-    reasons.length > 0
-      ? `Written before ${joinWords(reasons)}.`
-      : "This summary is out of date."
-  } Write it again for an up-to-date summary.`;
+  if (reasons.length === 0) {
+    return "This summary is out of date. Write it again for an up-to-date summary.";
+  }
+  const joined = joinWords(reasons);
+  return `${joined.charAt(0).toUpperCase()}${joined.slice(1)} changed since this was written. Write it again for an up-to-date summary.`;
 }
 
 function levelLabel(level: string): string {
@@ -405,7 +405,7 @@ function SummaryBody({
   return (
     <div className="flex flex-col gap-6">
       {summary.current === false && (
-        <Notice tone="warning" message={outdatedLine(summary)} />
+        <Notice tone="neutral" message={outdatedLine(summary)} />
       )}
 
       <div className="flex flex-wrap items-center gap-2 empty:hidden">
@@ -890,6 +890,9 @@ export default function PaperSummary({
               mode === null || (abstractOnly && entry.key !== "tldr");
             const held = summaries[entry.key];
             const outdated = held?.current === false;
+            const tabName = `Show the ${entry.label} summary${
+              held ? (outdated ? ", out of date" : ", up to date") : ""
+            }`;
             return (
               <button
                 key={entry.key}
@@ -905,16 +908,28 @@ export default function PaperSummary({
                   void request(entry.key, false);
                 }}
                 disabled={busy || blocked}
-                aria-label={`Show the ${entry.label} summary`}
+                aria-label={tabName}
+                title={tabName}
                 aria-pressed={shown === entry.key}
-                className={`min-h-11 cursor-pointer rounded-md px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60 ${
+                className={`min-h-11 cursor-pointer rounded-md px-4 text-sm font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-60 ${
                   shown === entry.key
                     ? "bg-primary text-white"
                     : "text-ink not-disabled:hover:bg-tint"
                 }`}
               >
+                {/* Filled when up to date, hollow when out of date, so
+                    the shape says it as well as the colour. */}
+                {held && (
+                  <span
+                    aria-hidden="true"
+                    className={`mr-1.5 inline-block size-2 rounded-full align-middle ${
+                      outdated
+                        ? "border-2 border-neutral-dot"
+                        : "bg-success-dot"
+                    }`}
+                  />
+                )}
                 {entry.label}
-                {held && (outdated ? " · out of date" : " · saved")}
               </button>
             );
           })}
@@ -924,10 +939,28 @@ export default function PaperSummary({
           <Button
             type="button"
             variant="secondary"
+            size="sm"
+            className="ml-auto"
             onClick={() => void request(current.level as Level, true)}
             disabled={busy}
             aria-label={`Write again: ${levelLabel(current.level)} summary`}
           >
+            <svg
+              aria-hidden="true"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M21 12a9 9 0 0 1-15.5 6.2L3 16" />
+              <path d="M3 21v-5h5" />
+              <path d="M3 12a9 9 0 0 1 15.5-6.2L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
             Write again
           </Button>
         )}
@@ -965,10 +998,30 @@ export default function PaperSummary({
       {/* A finished job says nothing the summary on screen does not. */}
       {job !== null && !(job.state === COMPLETED && current !== undefined) && (
         <div className="flex flex-col gap-3 rounded-lg border border-line bg-page p-4">
-          <p className="text-sm">
-            {jobWords("summarize", job.state)}
-            {jobLevel !== null && ` (${levelLabel(jobLevel)})`}
+          <p className="flex items-center gap-2 text-sm">
+            {/* Decoration only, while the job runs: the words say it. */}
+            {isActive(job.state) && (
+              <span
+                aria-hidden="true"
+                className="app-pulse-dot size-2 shrink-0 rounded-full bg-primary"
+              />
+            )}
+            <span>
+              {jobWords("summarize", job.state)}
+              {jobLevel !== null && ` (${levelLabel(jobLevel)})`}
+            </span>
           </p>
+
+          {/* An indeterminate bar while the job runs; never for a failed,
+              cancelled or finished one. */}
+          {isActive(job.state) && (
+            <div
+              aria-hidden="true"
+              className="h-[3px] w-full overflow-hidden rounded-full bg-tint"
+            >
+              <div className="app-bar h-full rounded-full bg-primary" />
+            </div>
+          )}
 
           {job.state === FAILED && job.error_message !== null && (
             <Notice tone="danger" message={job.error_message} />

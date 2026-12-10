@@ -10,6 +10,7 @@ import { Card, CardHeader } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
 import { Page } from "@/components/ui/page";
 import { PageHeader } from "@/components/ui/page-header";
+import { Skeleton } from "@/components/ui/skeleton";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
@@ -38,9 +39,18 @@ export default function LibraryView() {
       <Page wide>
         <PageHeader title="Library" />
         {status === "loading" ? (
-          <p role="status" className="text-muted">
-            Loading your projects…
-          </p>
+          <Card role="status">
+            <span className="sr-only">Loading your projects…</span>
+            {[0, 1, 2].map((row) => (
+              <div
+                key={row}
+                className="flex flex-col gap-2 border-b border-line px-5 py-4 last:border-b-0"
+              >
+                <Skeleton className="h-5 w-2/3" />
+                <Skeleton className="h-4 w-1/3" />
+              </div>
+            ))}
+          </Card>
         ) : (
           <Notice
             tone="danger"
@@ -61,7 +71,7 @@ export default function LibraryView() {
     return (
       <Page wide>
         <PageHeader title="Library" />
-        <Card as="section">
+        <Card as="section" className="app-fade-up">
           <CardHeader title="Start your first project" />
           <div className="flex max-w-xl flex-col gap-4 p-5">
             <p>A project keeps the papers for one piece of research together.</p>
@@ -78,7 +88,7 @@ export default function LibraryView() {
         title="Library"
         description={`Papers saved in ${active.name}.`}
         actions={
-          <Link href="/search" className={buttonClasses("primary")}>
+          <Link href="/search" className={buttonClasses("secondary")}>
             Find papers
           </Link>
         }

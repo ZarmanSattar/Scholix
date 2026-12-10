@@ -16,6 +16,7 @@ import {
 } from "@/components/saved-papers";
 import { ScienceText } from "@/components/science-text";
 import {
+  arrivalStyle,
   authorLine,
   citationSource,
   citationWords,
@@ -31,6 +32,7 @@ import { labelClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Page } from "@/components/ui/page";
 import { PageHeader } from "@/components/ui/page-header";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   fetchSummarizerStatus,
   useBearer,
@@ -49,7 +51,7 @@ export default function PaperPageView() {
 
   if (!isLoaded) {
     return (
-      <Page>
+      <Page wide>
         <p>Loading…</p>
       </Page>
     );
@@ -57,7 +59,7 @@ export default function PaperPageView() {
 
   if (!isSignedIn || !userId) {
     return (
-      <Page>
+      <Page wide>
         <p>Sign in to continue.</p>
       </Page>
     );
@@ -176,7 +178,7 @@ function PaperView({
 
   if (missing) {
     return (
-      <Page>
+      <Page wide>
         <PageHeader
           title="Paper not found"
           description="This paper isn't in your library."
@@ -191,7 +193,7 @@ function PaperView({
   }
 
   return (
-    <Page>
+    <Page wide>
       <div>
         <Link
           href="/"
@@ -233,9 +235,36 @@ function PaperView({
       )}
 
       {paper === undefined && error === null && (
-        <p role="status" className="text-muted">
-          Loading the paper…
-        </p>
+        // The heading, then the two columns the paper fills.
+        <div role="status" className="flex flex-col gap-6">
+          <span className="sr-only">Loading the paper…</span>
+          <div className="flex flex-col gap-3">
+            <Skeleton className="h-8 w-3/4" />
+            <Skeleton className="h-5 w-1/2" />
+          </div>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <div className="rounded-xl border border-line bg-card lg:col-span-2">
+              <div className="border-b border-line px-5 py-4">
+                <Skeleton className="h-5 w-24" />
+              </div>
+              <div className="flex flex-col gap-2 p-5">
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-5/6" />
+                <Skeleton className="h-4 w-2/3" />
+              </div>
+            </div>
+            <div className="rounded-xl border border-line bg-card">
+              <div className="border-b border-line px-5 py-4">
+                <Skeleton className="h-5 w-20" />
+              </div>
+              <div className="flex flex-col gap-3 p-5">
+                <Skeleton className="h-4 w-2/3" />
+                <Skeleton className="h-24 w-full rounded-xl" />
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {paper && (
@@ -244,7 +273,11 @@ function PaperView({
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
             <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
-              <Card as="section">
+              <Card
+                as="section"
+                className="app-fade-up"
+                style={arrivalStyle(0)}
+              >
                 <CardHeader title="Summary" />
                 <div className="p-5">
                   <PaperSummary
@@ -259,7 +292,11 @@ function PaperView({
                 </div>
               </Card>
 
-              <Card as="section">
+              <Card
+                as="section"
+                className="app-fade-up"
+                style={arrivalStyle(1)}
+              >
                 <CardHeader title="Abstract" />
                 <div className="p-5">
                   {(paper.abstract ?? "").trim() !== "" ? (
@@ -278,7 +315,11 @@ function PaperView({
                 stays in view while the summary is read. It never scrolls
                 on its own; anywhere else it flows with the page. */}
             <div className="flex min-w-0 flex-col gap-6 [@media(min-width:64rem)_and_(min-height:900px)]:sticky [@media(min-width:64rem)_and_(min-height:900px)]:top-20 [@media(min-width:64rem)_and_(min-height:900px)]:self-start">
-              <Card as="section">
+              <Card
+                as="section"
+                className="app-fade-up"
+                style={arrivalStyle(2)}
+              >
                 <CardHeader title="Full text" />
                 <div className="p-5">
                   <PaperUpload
@@ -293,7 +334,11 @@ function PaperView({
                 </div>
               </Card>
 
-              <Card as="section">
+              <Card
+                as="section"
+                className="app-fade-up"
+                style={arrivalStyle(3)}
+              >
                 <CardHeader title="Details" />
                 <Details paper={paper} />
               </Card>
@@ -357,21 +402,43 @@ function Heading({
         ]
           .filter((part) => part !== null)
           .join(" · ")}
-        actions={
-          <>
-            {link && <OutsideButton href={link}>Source page</OutsideButton>}
-            {pdf && <OutsideButton href={pdf}>PDF link</OutsideButton>}
-            <Button
-              ref={removeButton}
-              variant="ghost"
-              aria-expanded={confirming}
-              onClick={() => setConfirming(true)}
-            >
-              Remove from project
-            </Button>
-          </>
-        }
       />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <PaperBadges paper={paper} />
+        <div className="flex flex-wrap items-center gap-2">
+          {link && <OutsideButton href={link}>Source page</OutsideButton>}
+          {pdf && <OutsideButton href={pdf}>PDF link</OutsideButton>}
+          {/* Important marks so the quiet grey beats the ghost variant's
+              own text colour. */}
+          <Button
+            ref={removeButton}
+            variant="ghost"
+            size="sm"
+            aria-expanded={confirming}
+            onClick={() => setConfirming(true)}
+            className="text-muted! not-disabled:hover:text-danger-text!"
+          >
+            <svg
+              aria-hidden="true"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M3 6h18" />
+              <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6" />
+              <path d="M14 11v6" />
+            </svg>
+            Remove from project
+          </Button>
+        </div>
+      </div>
       {confirming && (
         <RemoveConfirm
           title={paper.title}
@@ -385,7 +452,6 @@ function Heading({
         />
       )}
       {error !== null && <Notice tone="danger" message={error} />}
-      <PaperBadges paper={paper} />
     </div>
   );
 }
@@ -402,9 +468,25 @@ function OutsideButton({
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className={buttonClasses("secondary")}
+      className={buttonClasses("secondary", "sm")}
     >
       {children}
+      <svg
+        aria-hidden="true"
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+        <path d="M15 3h6v6" />
+        <path d="M10 14 21 3" />
+      </svg>
+      <span className="sr-only"> (opens in a new tab)</span>
     </a>
   );
 }

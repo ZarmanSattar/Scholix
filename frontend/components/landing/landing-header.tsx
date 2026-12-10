@@ -1,3 +1,5 @@
+import { useAuth } from "@clerk/nextjs";
+import AccountMenu from "@/components/account-menu";
 import { useScroll } from "@/lib/use-scroll";
 import AuthButton from "./auth-button";
 import { useReducedMotion } from "./motion";
@@ -33,6 +35,8 @@ export function LandingHeader() {
   const reduced = useReducedMotion();
   const scrolled = y > 8;
   const tucked = hidden && !reduced;
+  const { isLoaded, isSignedIn } = useAuth();
+  const signedIn = isLoaded && isSignedIn === true;
 
   return (
     <header
@@ -81,6 +85,8 @@ export function LandingHeader() {
           >
             Get started
           </AuthButton>
+          {/* For a signed-in visitor on /welcome, after "Open Library". */}
+          {signedIn && <AccountMenu />}
         </div>
       </nav>
     </header>

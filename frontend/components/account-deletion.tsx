@@ -171,7 +171,7 @@ export function DeleteAccountForm({
             setConfirmText(event.target.value);
             setError(null);
           }}
-          className={inputClass}
+          className={`${inputClass} max-w-xs`}
         />
       </label>
 
