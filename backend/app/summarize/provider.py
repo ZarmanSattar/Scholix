@@ -20,7 +20,7 @@ decomposer already uses, so a summary and a search never ask the local
 model to work at once.
 """
 from app.ai import decompose, groq, ollama
-from app.ai.net import LocalOnlyError, ServiceUnavailable
+from app.ai.net import LocalOnlyError, ServiceTimeout, ServiceUnavailable
 from app.core.config import settings
 from app.summarize import chunker, prompts
 
@@ -32,6 +32,7 @@ LABELS = {LOCAL: "local", GROQ: "groq (backup)"}
 NOT_CONFIGURED = groq.NOT_CONFIGURED
 RATE_LIMITED = groq.RATE_LIMITED
 UNAVAILABLE = "provider_unavailable"
+SLOW = "provider_slow"
 REFUSED = "provider_refused"
 BUSY = "provider_busy"
 
@@ -39,6 +40,10 @@ MESSAGES = {
     UNAVAILABLE: (
         "The summarizer model could not be reached. Try again once it is "
         "running."
+    ),
+    SLOW: (
+        "The summarizer model did not answer in time. It may be busy, or "
+        "this paper may be long for it. Try again, or pick a shorter summary."
     ),
     REFUSED: "The summarizer model refused the request.",
     BUSY: (
@@ -177,6 +182,10 @@ def _local(prompt: str, timeout: float, kind: str) -> str:
     except LocalOnlyError:
         # The loopback and local model guards refused before anything left.
         raise ProviderError(REFUSED, retryable=False) from None
+    except ServiceTimeout:
+        # Before ServiceUnavailable, which it is a kind of: it was reached,
+        # but did not answer in time.
+        raise ProviderError(SLOW, retryable=True) from None
     except ServiceUnavailable:
         raise ProviderError(UNAVAILABLE, retryable=True) from None
     finally:

@@ -24,6 +24,15 @@ class ServiceUnavailable(RuntimeError):
     """The local service could not be reached or did not answer usefully."""
 
 
+class ServiceTimeout(ServiceUnavailable):
+    """The local service was reached but answered too slowly.
+
+    A subclass, so every caller that catches ServiceUnavailable still
+    catches a timeout exactly as before; only a caller that wants to tell
+    the two apart needs to name this one.
+    """
+
+
 @dataclass(frozen=True)
 class Reply:
     status: int
@@ -83,10 +92,10 @@ def request(
             body = b""
         return Reply(int(error.code), body)
     except TimeoutError:
-        raise ServiceUnavailable("the local service did not answer in time") from None
+        raise ServiceTimeout("the local service did not answer in time") from None
     except urllib.error.URLError as error:
         if isinstance(error.reason, TimeoutError):
-            raise ServiceUnavailable(
+            raise ServiceTimeout(
                 "the local service did not answer in time"
             ) from None
         raise ServiceUnavailable("the local service could not be reached") from None

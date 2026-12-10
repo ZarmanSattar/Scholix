@@ -10,6 +10,7 @@ academic source, and nothing here ever really sleeps.
 """
 import json
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -310,6 +311,7 @@ def run():
     from fastapi import HTTPException, Response
 
     from app.ai import groq
+    from app.ai import net
     from app.api import summaries as summaries_api
     from app.api import summarizer as summarizer_api
     from app.api.me import get_me
@@ -1714,6 +1716,73 @@ def run():
               unavailable is not None
               and unavailable.code == "provider_unavailable"
               and not FakeGroq.calls)
+
+        # a slow model and an unreachable one are told apart
+        check("a timeout is still a kind of unavailable service, so every "
+              "caller that catches that keeps catching it",
+              issubclass(net.ServiceTimeout, net.ServiceUnavailable))
+
+        fresh()
+        FakeOllama.delay = 0.6
+        slow_model = None
+        try:
+            provider.generate("anything", 0.2)
+        except provider.ProviderError as error:
+            slow_model = error
+        FakeOllama.delay = 0.0
+        check("a model that answers too slowly reports SLOW, for a retry",
+              slow_model is not None
+              and slow_model.code == provider.SLOW == "provider_slow"
+              and slow_model.retryable is True
+              and slow_model.message == provider.MESSAGES[provider.SLOW]
+              and "in time" in slow_model.message
+              and "not running" not in slow_model.message)
+        check("its message carries no address",
+              slow_model is not None
+              and "http" not in slow_model.message
+              and "127.0.0.1" not in slow_model.message)
+
+        fresh()
+        # A loopback port with nothing listening on it.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            closed_port = probe.getsockname()[1]
+        settings.ollama_url = f"http://127.0.0.1:{closed_port}"
+        unreachable_model = None
+        try:
+            provider.generate("anything", 5.0)
+        except provider.ProviderError as error:
+            unreachable_model = error
+        settings.ollama_url = OLLAMA_URL
+        check("a model that cannot be reached still reports UNAVAILABLE, "
+              "for a retry",
+              unreachable_model is not None
+              and unreachable_model.code == provider.UNAVAILABLE
+              and unreachable_model.retryable is True
+              and unreachable_model.message
+              == provider.MESSAGES[provider.UNAVAILABLE])
+
+        # the raw service errors, as the other callers see them
+        caught_by_old_rule = None
+        FakeOllama.delay = 0.6
+        try:
+            try:
+                net.request(f"{OLLAMA_URL}/api/generate", method="POST",
+                            payload={}, timeout=0.2)
+            except net.ServiceUnavailable as error:
+                caught_by_old_rule = error
+        finally:
+            FakeOllama.delay = 0.0
+        check("a raw timeout is caught by except ServiceUnavailable",
+              isinstance(caught_by_old_rule, net.ServiceTimeout))
+        refused_raw = None
+        try:
+            net.request(f"http://127.0.0.1:{closed_port}/", timeout=5.0)
+        except net.ServiceUnavailable as error:
+            refused_raw = error
+        check("a refused connection is not mistaken for a timeout",
+              refused_raw is not None
+              and not isinstance(refused_raw, net.ServiceTimeout))
 
         # a local and a backup answer are kept apart
         fresh()
