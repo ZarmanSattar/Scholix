@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { authorLine, YearVenue } from "@/components/search-results";
 import { Button, buttonClasses } from "@/components/ui/button";
-import { Card, CardHeader } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { inputClass, labelClass, selectClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
@@ -79,7 +79,7 @@ function SummaryChips({
       {summaries.map((entry) => (
         <StatusBadge
           key={entry.level}
-          tone={entry.current ? "success" : "warning"}
+          tone={entry.current ? "success" : "neutral"}
         >
           {`${LEVEL_LABELS.get(entry.level) ?? entry.level} · ${
             entry.current ? "up to date" : "out of date"
@@ -294,15 +294,15 @@ function pdfWords(pages: number | null | undefined): string {
   return `PDF · ${pages} ${pages === 1 ? "page" : "pages"}`;
 }
 
-function Chip({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="rounded-full border border-line-strong px-2.5 py-0.5 text-[13px] text-muted">
-      {children}
-    </span>
-  );
+/** The plain line under the year and venue: open access and the PDF. */
+function metaWords(paper: SavedPaper): string {
+  const parts: string[] = [];
+  if (paper.open_access === true) parts.push("Open access");
+  if (paper.has_pdf === true) parts.push(pdfWords(paper.pages));
+  return parts.join(" · ");
 }
 
-/** Which papers the stat tiles narrow the list to. */
+/** Which papers the filter tabs narrow the list to. */
 type Show = "all" | "pdf" | "ready" | "reading";
 
 type Sort = "recent" | "title" | "year";
@@ -318,10 +318,10 @@ const SHOWS: ReadonlyArray<{
   label: string;
   keep: (paper: SavedPaper) => boolean;
 }> = [
-  { key: "all", label: "Saved papers", keep: () => true },
-  { key: "pdf", label: "PDFs attached", keep: (row) => row.has_pdf === true },
-  { key: "ready", label: "Full text ready", keep: (row) => row.status === "ready" },
-  { key: "reading", label: "Reading now", keep: beingRead },
+  { key: "all", label: "All", keep: () => true },
+  { key: "pdf", label: "PDFs", keep: (row) => row.has_pdf === true },
+  { key: "ready", label: "Full text", keep: (row) => row.status === "ready" },
+  { key: "reading", label: "Reading", keep: beingRead },
 ];
 
 /** Whether every word typed appears in the title or the authors. */
@@ -357,10 +357,10 @@ function sortPapers(rows: SavedPaper[], sort: Sort): SavedPaper[] {
 }
 
 /**
- * A stat tile that is also a filter. It looks like the other tiles, and
- * the chosen one is marked by a border and tint as well as aria-pressed.
+ * A filter tab with its count. The chosen one is marked by a border and
+ * tint as well as aria-pressed.
  */
-function FilterTile({
+function FilterTab({
   label,
   value,
   pressed,
@@ -376,17 +376,36 @@ function FilterTile({
       type="button"
       aria-pressed={pressed}
       onClick={onPress}
-      className={`cursor-pointer rounded-xl border px-5 py-4 text-left ${
+      className={`cursor-pointer rounded-full border px-3 py-1.5 text-sm ${
         pressed
-          ? "border-primary bg-tint/40 ring-1 ring-primary"
-          : "border-line bg-card hover:bg-page"
+          ? "border-primary bg-tint text-ink"
+          : "border-line bg-card text-muted hover:bg-page"
       }`}
     >
-      <span className="block text-sm text-muted">{label}</span>
-      <span className="block text-[28px] leading-tight font-bold text-ink">
-        {value}
-      </span>
+      {`${label} ${value}`}
     </button>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M3 6h18" />
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6" />
+      <path d="M14 11v6" />
+    </svg>
   );
 }
 
@@ -419,7 +438,7 @@ export default function SavedPapers({
   const narrowed = show !== "all" || typed.trim() !== "";
 
   const list = useRef<HTMLUListElement | null>(null);
-  const heading = useRef<HTMLSpanElement | null>(null);
+  const heading = useRef<HTMLHeadingElement | null>(null);
   const searchBox = useRef<HTMLInputElement | null>(null);
   // Where the keyboard goes once the question is off the screen: a paper's
   // Remove button, or the list heading for null.
@@ -519,30 +538,12 @@ export default function SavedPapers({
 
       {loaded && (
         <>
-          {/* Each tile shows only its papers; pressing the chosen one again
-              goes back to all of them. */}
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            {SHOWS.map((entry) => (
-              <FilterTile
-                key={entry.key}
-                label={entry.label}
-                value={rows.filter(entry.keep).length}
-                pressed={show === entry.key}
-                onPress={() =>
-                  setShow(show === entry.key ? "all" : entry.key)
-                }
-              />
-            ))}
-          </div>
-
           <Card as="section">
-            <CardHeader
-              title={
-                <span ref={heading} tabIndex={-1}>
-                  Papers
-                </span>
-              }
-            />
+            {/* Hidden from sight, but where the keyboard lands after a
+                removal leaves no row below. */}
+            <h2 ref={heading} tabIndex={-1} className="sr-only">
+              Papers
+            </h2>
 
             {rows.length === 0 && (
               <div className="flex flex-col items-start gap-4 p-5">
@@ -558,6 +559,21 @@ export default function SavedPapers({
 
             {rows.length > 0 && (
               <div className="flex flex-col gap-3 border-b border-line px-5 py-4">
+                {/* Each tab shows only its papers; pressing the chosen one
+                    again goes back to all of them. */}
+                <div className="flex flex-wrap gap-2">
+                  {SHOWS.map((entry) => (
+                    <FilterTab
+                      key={entry.key}
+                      label={entry.label}
+                      value={rows.filter(entry.keep).length}
+                      pressed={show === entry.key}
+                      onPress={() =>
+                        setShow(show === entry.key ? "all" : entry.key)
+                      }
+                    />
+                  ))}
+                </div>
                 <div className="flex flex-wrap items-end gap-3">
                   <label className="flex min-w-0 flex-1 basis-60 flex-col gap-1.5">
                     <span className={labelClass}>Search your papers</span>
@@ -584,14 +600,17 @@ export default function SavedPapers({
                       ))}
                     </select>
                   </label>
+                  {/* Said aloud as the list narrows, since typing gives no
+                      other sign of it. */}
+                  <p
+                    className="ml-auto pb-2 text-sm text-muted"
+                    aria-live="polite"
+                  >
+                    {narrowed
+                      ? `Showing ${visible.length} of ${rows.length}`
+                      : `${rows.length} ${rows.length === 1 ? "paper" : "papers"}`}
+                  </p>
                 </div>
-                {/* Said aloud as the list narrows, since typing gives no
-                    other sign of it. */}
-                <p className="text-sm text-muted" aria-live="polite">
-                  {narrowed
-                    ? `Showing ${visible.length} of ${rows.length}`
-                    : `${rows.length} ${rows.length === 1 ? "paper" : "papers"}`}
-                </p>
               </div>
             )}
 
@@ -615,7 +634,10 @@ export default function SavedPapers({
             {visible.length > 0 && (
               <ul ref={list} className="divide-y divide-line">
                 {visible.map((paper) => (
-                  <li key={paper.id} className="flex flex-col gap-3 px-5 py-4">
+                  <li
+                    key={paper.id}
+                    className="flex flex-col gap-3 px-5 py-4 hover:bg-page"
+                  >
                     <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-6">
                       <div className="flex min-w-0 flex-col gap-1">
                         <h3 className="text-base font-semibold break-words text-ink">
@@ -632,20 +654,26 @@ export default function SavedPapers({
                         <YearVenue year={paper.year} venue={paper.venue} />
                         {(paper.open_access === true ||
                           paper.has_pdf === true) && (
-                          <div className="mt-1 flex flex-wrap gap-2">
-                            {paper.open_access === true && (
-                              <Chip>Open access</Chip>
-                            )}
-                            {paper.has_pdf === true && (
-                              <Chip>{pdfWords(paper.pages)}</Chip>
-                            )}
-                          </div>
+                          <p className="text-sm text-muted">
+                            {metaWords(paper)}
+                          </p>
                         )}
                         <SummaryChips summaries={paper.summaries} />
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
                         <PaperBadges paper={paper} />
+                        {paper.status === "metadata_only" && (
+                          <Link
+                            href={`/papers/${projectId}/${paper.id}`}
+                            aria-label={`Attach a PDF to ${paper.title}`}
+                            className={buttonClasses("secondary", "sm")}
+                          >
+                            Attach PDF
+                          </Link>
+                        )}
+                        {/* Important marks so the quiet grey beats the ghost
+                            variant's own text colour. */}
                         <Button
                           id={removeButtonId(paper.id)}
                           variant="ghost"
@@ -653,8 +681,9 @@ export default function SavedPapers({
                           aria-label={`Remove ${paper.title}`}
                           onClick={() => setConfirming(paper.id)}
                           disabled={removing !== null}
+                          className="text-muted! not-disabled:hover:text-danger-text!"
                         >
-                          Remove
+                          <TrashIcon />
                         </Button>
                       </div>
                     </div>

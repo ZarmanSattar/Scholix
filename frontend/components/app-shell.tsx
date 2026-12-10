@@ -36,14 +36,47 @@ async function Session({ children }: { children: React.ReactNode }) {
   );
 }
 
-function LogoMark() {
+const LEFT_PAGE =
+  "M7.2 8.8C10.6 9.5 12.9 10.2 15.2 11.2V22H7.2A1.6 1.6 0 0 1 5.6 20.4V10.4A1.6 1.6 0 0 1 7.2 8.8Z";
+const RIGHT_PAGE =
+  "M24.8 8.8C21.4 9.5 19.1 10.2 16.8 11.2V22H24.8A1.6 1.6 0 0 0 26.4 20.4V10.4A1.6 1.6 0 0 0 24.8 8.8Z";
+
+/**
+ * The open-book mark. Its colours are the brand's own and stay the same in
+ * dark mode. On the navy sidebar the blue square would barely show, so it is
+ * dropped there and the book is drawn larger, with its lines cut out in navy.
+ */
+function LogoMark({ onDark = false }: { onDark?: boolean }) {
+  const lines = (
+    <g fill={onDark ? "#0F2854" : "#1C4D8D"}>
+      <rect x="7.4" y="13" width="6" height="1.7" rx="0.85" />
+      <rect x="7.4" y="16" width="6" height="1.7" rx="0.85" />
+      <rect x="7.4" y="19" width="3.8" height="1.7" rx="0.85" />
+      <rect x="18.6" y="15.8" width="6" height="2.1" rx="1.05" />
+    </g>
+  );
   return (
-    <span
+    <svg
+      viewBox="0 0 32 32"
       aria-hidden="true"
-      className="flex size-[34px] shrink-0 items-center justify-center rounded-lg bg-accent text-lg font-bold text-sidebar"
+      focusable="false"
+      className="size-[34px] shrink-0"
     >
-      S
-    </span>
+      {onDark ? (
+        <g transform="translate(16,16) scale(1.45) translate(-16,-15.4)">
+          <path d={LEFT_PAGE} fill="#FFFFFF" />
+          <path d={RIGHT_PAGE} fill="#DCE7F2" />
+          {lines}
+        </g>
+      ) : (
+        <>
+          <rect width="32" height="32" rx="7.5" fill="#1C4D8D" />
+          <path d={LEFT_PAGE} fill="#FFFFFF" />
+          <path d={RIGHT_PAGE} fill="#EFF5FB" />
+          {lines}
+        </>
+      )}
+    </svg>
   );
 }
 
@@ -61,7 +94,7 @@ function SignedIn({ children }: { children: React.ReactNode }) {
           and the links into the tab bar at the bottom. */}
       <div className="hidden bg-sidebar md:sticky md:flex md:top-0 md:h-dvh md:w-60 md:shrink-0 md:flex-col md:flex-nowrap md:items-stretch md:justify-start md:gap-6 md:overflow-y-auto md:px-3 md:py-4">
         <div className="flex items-center gap-3 md:px-2">
-          <LogoMark />
+          <LogoMark onDark />
           <span className="text-xl font-semibold text-white">Scholix</span>
         </div>
         <SideNav />

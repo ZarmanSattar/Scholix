@@ -19,7 +19,7 @@ export default function LibraryView() {
 
   if (!isLoaded) {
     return (
-      <Page>
+      <Page wide>
         <p>Loading…</p>
       </Page>
     );
@@ -27,7 +27,7 @@ export default function LibraryView() {
 
   if (!isSignedIn || !userId) {
     return (
-      <Page>
+      <Page wide>
         <p>Sign in to continue.</p>
       </Page>
     );
@@ -35,7 +35,7 @@ export default function LibraryView() {
 
   if (status !== "ready") {
     return (
-      <Page>
+      <Page wide>
         <PageHeader title="Library" />
         {status === "loading" ? (
           <p role="status" className="text-muted">
@@ -59,7 +59,7 @@ export default function LibraryView() {
   // There is always an active project once there are any at all.
   if (active === null) {
     return (
-      <Page>
+      <Page wide>
         <PageHeader title="Library" />
         <Card as="section">
           <CardHeader title="Start your first project" />
@@ -73,7 +73,7 @@ export default function LibraryView() {
   }
 
   return (
-    <Page>
+    <Page wide>
       <PageHeader
         title="Library"
         description={`Papers saved in ${active.name}.`}

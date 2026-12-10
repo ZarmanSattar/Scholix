@@ -98,12 +98,28 @@ export function badgeClasses(tone: Tone): string {
 /** The square "S" mark, in the size given. */
 export function LogoMark({ className }: { className: string }) {
   return (
-    <span
+    <svg
+      viewBox="0 0 32 32"
       aria-hidden="true"
-      className={`flex shrink-0 items-center justify-center bg-accent font-display font-extrabold text-ink ${className}`}
+      focusable="false"
+      className={className}
     >
-      S
-    </span>
+      <rect width="32" height="32" rx="7.5" fill="#1C4D8D" />
+      <path
+        d="M7.2 8.8C10.6 9.5 12.9 10.2 15.2 11.2V22H7.2A1.6 1.6 0 0 1 5.6 20.4V10.4A1.6 1.6 0 0 1 7.2 8.8Z"
+        fill="#FFFFFF"
+      />
+      <path
+        d="M24.8 8.8C21.4 9.5 19.1 10.2 16.8 11.2V22H24.8A1.6 1.6 0 0 0 26.4 20.4V10.4A1.6 1.6 0 0 0 24.8 8.8Z"
+        fill="#EFF5FB"
+      />
+      <g fill="#1C4D8D">
+        <rect x="7.4" y="13" width="6" height="1.7" rx="0.85" />
+        <rect x="7.4" y="16" width="6" height="1.7" rx="0.85" />
+        <rect x="7.4" y="19" width="3.8" height="1.7" rx="0.85" />
+        <rect x="18.6" y="15.8" width="6" height="2.1" rx="1.05" />
+      </g>
+    </svg>
   );
 }
 
